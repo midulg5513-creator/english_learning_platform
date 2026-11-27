@@ -14,6 +14,18 @@ Android 12 及以上的英语精读笔记应用，面向平板。支持 PDF 原�
 
 ## 在电脑上演示
 
+当前开发机的 Android SDK、Emulator 和 Pixel Tablet API 35 虚拟设备都放在 D 盘。
+
+- SDK：D:\Android\Sdk
+- AVD：D:\Android\Avd\Pixel_Tablet_API_35.avd
+- APK：app/build/outputs/apk/debug/app-debug.apk
+
+构建完成后，可以在项目目录运行：
+
+\`\`\`powershell
+.\scripts\start-pixel-tablet.ps1
+\`\`\`
+
 本项目是 Android 平板应用，需要在 Android 模拟器或安卓设备中演示。使用 Android Studio 的 Device Manager 新建一个 Pixel Tablet 虚拟设备并安装对应的 Android 系统镜像。完成上面的构建后，可从 Android Studio 启动该虚拟设备，在项目目录运行：
 
 ```powershell
