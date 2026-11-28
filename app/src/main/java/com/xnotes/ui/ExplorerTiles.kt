@@ -147,7 +147,11 @@ internal class ExplorerBody(
     /** How many of the folder's own items show under [restLabel]. */
     val restCount: Int get() = folders.size + groups.sumOf { it.items.size }
 
-    fun label(e: BrowseEntry): String = if (e.isDir || showExtensions) e.name else DocumentKind.stripSuffix(e.name)
+    fun label(e: BrowseEntry): String = when {
+        e.isDir || showExtensions -> e.name
+        DocumentKind.ofName(e.name)?.isEnglishMaterial == true -> e.name
+        else -> DocumentKind.stripSuffix(e.name)
+    }
 
     fun meta(e: BrowseEntry): DocMetaStore.Meta? = metas[e.documentUri]
 

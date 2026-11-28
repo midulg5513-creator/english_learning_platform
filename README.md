@@ -59,7 +59,13 @@
 - **Your notes, your folders**: notes are saved as files in a folder you choose, not locked away in an app's database, so you stay in full control of them.
 - **Works with stylus pens**: S Pen and many others.
 - **Always editable**: nothing gets flattened, so every stroke can be moved, restyled or erased later.
-- **Private**: open source, no account, no ads, no tracking, no internet access.
+- **Local documents**: reading, annotation and file management work offline.
+
+The English study assistant sends requests to the HTTPS provider you configure. Requests include
+your question, selected text, limited nearby text and up to six recent turns from the same
+conversation. Documents and handwritten notes are not uploaded as files. Conversations are
+stored on the device and can be cleared from the assistant. The provider key is encrypted using
+Android Keystore. Text-to-speech availability depends on the installed Android speech engine.
 
 ## Install
 

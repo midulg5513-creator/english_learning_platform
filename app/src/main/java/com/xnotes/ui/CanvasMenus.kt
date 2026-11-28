@@ -629,7 +629,7 @@ fun LongPressMenu(host: LongPressMenuHost, onInsertImageAt: (com.xnotes.core.geo
  * paste icon expands the explicit paste modes (no auto-detection anywhere).
  */
 @Composable
-fun FlowEditMenu(editor: Editor) {
+fun FlowEditMenu(editor: Editor, onAsk: (String) -> Unit) {
     val rect = editor.flowContextMenu ?: return
     val palette = LocalPalette.current
     val density = LocalDensity.current
@@ -638,7 +638,7 @@ fun FlowEditMenu(editor: Editor) {
     var pasteOpen by remember { mutableStateOf(false) }
 
     val barHeightPx = with(density) { 48.dp.toPx() }
-    val barWidthPx = with(density) { (4 * 46 + 8).dp.toPx() }
+    val barWidthPx = with(density) { ((if (hasSelection) 5 else 4) * 46 + 8).dp.toPx() }
     val gap = with(density) { 10.dp.toPx() }
     // When pushed below the selection, also clear the teardrop handles hanging there.
     val handleClearance = with(density) { (2 * com.xnotes.canvas.TextHandles.RADIUS_DP).dp.toPx() }
@@ -663,6 +663,11 @@ fun FlowEditMenu(editor: Editor) {
             }
             ActionIcon(XnotesIcons.copy, stringResource(R.string.copy), enabled = hasSelection, shortcut = Keys.COPY) {
                 editor.flowCopy(); editor.dismissFlowContextMenu()
+            }
+            if (hasSelection) ActionIcon(XnotesIcons.bookOpen, "问 AI") {
+                val text = editor.flowStudyText()
+                editor.dismissFlowContextMenu()
+                if (text.isNotBlank()) onAsk(text)
             }
             Box {
                 ActionIcon(XnotesIcons.paste, stringResource(R.string.paste), enabled = hasClip) { pasteOpen = true }
@@ -695,7 +700,7 @@ fun FlowEditMenu(editor: Editor) {
  * focus; a canvas touch hides it until the selection, or the view under it, settles again.
  */
 @Composable
-fun PdfSelectionMenu(editor: Editor, onEnglishStudy: (String) -> Unit = {}) {
+fun PdfSelectionMenu(editor: Editor, onEnglishStudy: (com.xnotes.english.StudySource, com.xnotes.english.EnglishPassage, String) -> Unit) {
     val rect = editor.pdfTextMenu ?: return
     val palette = LocalPalette.current
     val density = LocalDensity.current
@@ -705,7 +710,7 @@ fun PdfSelectionMenu(editor: Editor, onEnglishStudy: (String) -> Unit = {}) {
     val marks = if (editor.readOnly) emptyList() else PDF_MARKS
 
     val barHeightPx = with(density) { 48.dp.toPx() }
-    val barWidthPx = with(density) { ((1 + marks.size + if (actions.isEmpty()) 0 else 1) * 46 + 8).dp.toPx() }
+    val barWidthPx = with(density) { ((2 + marks.size) * 46 + 8).dp.toPx() }
     val gap = with(density) { 10.dp.toPx() }
     val margin = with(density) { 8.dp.toPx() }
     // When pushed below the selection, also clear the teardrop handles hanging there.
@@ -726,7 +731,10 @@ fun PdfSelectionMenu(editor: Editor, onEnglishStudy: (String) -> Unit = {}) {
                 .floatingBar()
                 .padding(horizontal = BAR_END),
         ) {
-            ActionIcon(XnotesIcons.copy, stringResource(R.string.copy), shortcut = Keys.COPY) { editor.copyPdfText() }
+            ActionIcon(XnotesIcons.bookOpen, "AI 讲解") {
+                editor.dismissPdfTextMenu()
+                editor.readStudySelection("ai", onEnglishStudy)
+            }
             for ((type, icon, label) in marks) {
                 ActionIcon(icon, stringResource(label)) { editor.markPdfSelection(type) }
             }
@@ -737,10 +745,19 @@ fun PdfSelectionMenu(editor: Editor, onEnglishStudy: (String) -> Unit = {}) {
                     onDismissRequest = { overflowOpen = false },
                     properties = PopupProperties(focusable = false),
                 ) {
-                    MenuItem(stringResource(R.string.study_with_ai), XnotesIcons.bookOpen, onClick = {
+                    MenuItem("做笔记", onClick = {
                         overflowOpen = false
                         editor.dismissPdfTextMenu()
-                        editor.readPdfSelectionText(onEnglishStudy)
+                        editor.readStudySelection("note", onEnglishStudy)
+                    })
+                    MenuItem("朗读", onClick = {
+                        overflowOpen = false
+                        editor.dismissPdfTextMenu()
+                        editor.readStudySelection("listen", onEnglishStudy)
+                    })
+                    MenuItem(stringResource(R.string.copy), onClick = {
+                        overflowOpen = false
+                        editor.copyPdfText()
                     })
                     if (actions.isNotEmpty()) MenuDivider()
                     for ((label, app) in actions) {

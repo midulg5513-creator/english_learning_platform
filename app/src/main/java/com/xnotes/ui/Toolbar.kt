@@ -119,6 +119,13 @@ fun Toolbar(
     var configForTool by remember { mutableStateOf<Tool?>(null) }
     var switcherIndex by remember { mutableStateOf<Int?>(null) }
     var renaming by remember { mutableStateOf(false) }
+    var allPdfTools by remember { mutableStateOf(false) }
+    val essentials = setOf(ToolbarItem.HOME, ToolbarItem.TITLE, ToolbarItem.SIDEBAR, ToolbarItem.PEN,
+        ToolbarItem.ERASER, ToolbarItem.UNDO, ToolbarItem.MARKUP, ToolbarItem.TEXT, ToolbarItem.PAN)
+    val compact = editor.hasPdf && !allPdfTools
+    val sections = editor.toolbarLayout.visibleSections.map { section ->
+        section.visibleEntries.filter { !compact || it.item in essentials }
+    }.filter { it.isNotEmpty() }
     // Pinned outside the scrolling strip, so closing a split pane is always one tap away.
     ToolbarFrame(
         armed = editor.tool,
@@ -131,9 +138,9 @@ fun Toolbar(
     ) {
         // The bar is driven by the user-customisable layout; separators sit between non-empty
         // sections, and each item dispatches to its renderer (see ToolbarItemView).
-        editor.toolbarLayout.visibleSections.forEachIndexed { si, section ->
+        sections.forEachIndexed { si, section ->
             if (si > 0) Separator()
-            section.visibleEntries.forEach { entry ->
+            section.forEach { entry ->
                 ToolbarItemView(
                     editor = editor,
                     item = entry.item,
@@ -152,7 +159,10 @@ fun Toolbar(
                 )
             }
         }
-        if (editor.toolbarLayout.visibleSections.isNotEmpty()) Separator()
+        if (editor.hasPdf) ToolbarIcon(XnotesIcons.more, if (allPdfTools) "收起 PDF 工具" else "更多 PDF 工具") {
+            allPdfTools = !allPdfTools
+        }
+        if (sections.isNotEmpty()) Separator()
         NoteSettingsButton(editor, fullscreen, onToggleFullscreen, onImportTemplate)
     }
 

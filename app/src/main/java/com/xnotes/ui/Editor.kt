@@ -1234,6 +1234,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         }
         ctrl.onSettled = { pdfTextMenu = ctrl.menuAnchor() }
         ctrl.onCleared = { pdfTextMenu = null }
+        ctrl.onNoTextLayer = { say("此页没有可选文字，可以手写或输入笔记。") }
         ctrl.onMarked = { sel -> controller.configFor(Tool.MARKUP).markupMode.type?.let { markSelection(sel, it) } }
         ctrl.drawMark = { r, page, quads ->
             val cfg = controller.configFor(Tool.MARKUP)
@@ -1532,6 +1533,48 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
 
     /** Reads the current PDF text selection for an app-level learning or translation action. */
     fun readPdfSelectionText(use: (String) -> Unit) = withPdfSelectionText(use)
+
+    fun readStudySelection(action: String, use: (com.xnotes.english.StudySource, com.xnotes.english.EnglishPassage, String) -> Unit) {
+        val selected = pdfText.selection ?: return
+        val uri = currentUri ?: return say("请先保存 PDF。")
+        val source = pdfSource ?: return
+        val pages = (selected.start.page..selected.end.page).associateWith { state.document.pages.getOrNull(it)?.pdfKey }
+        autosaveScope.launch {
+            val passage = withContext(Dispatchers.IO) {
+                val texts = pages.mapValues { (_, key) -> key?.let { source.text.get(it) } }
+                val first = texts[selected.start.page]
+                val last = texts[selected.end.page]
+                val start = selected.start.index.coerceIn(0, first?.length ?: 0)
+                val end = selected.end.index.coerceIn(0, last?.length ?: 0)
+                com.xnotes.english.EnglishPassage(
+                    com.xnotes.english.joinPdfLines(selected.text(texts::get)),
+                    first?.text((start - 800).coerceAtLeast(0), start).orEmpty(),
+                    last?.text(end, (end + 800).coerceAtMost(last.length)).orEmpty(),
+                )
+            }
+            if (pdfSource !== source) return@launch
+            if (passage.selection.isBlank()) return@launch say("此选区没有可读取的文字层。")
+            val range = com.xnotes.english.StudyRange(selected.start.page, selected.start.index, selected.end.page, selected.end.index)
+            use(com.xnotes.english.StudySource(uri, range, passage.selection), passage, action)
+        }
+    }
+
+    suspend fun jumpToStudyRange(range: com.xnotes.english.StudyRange) {
+        val source = pdfSource ?: return
+        val pages = state.document.pages
+        val first = pages.getOrNull(range.startPage)?.pdfKey ?: return
+        val last = pages.getOrNull(range.endPage)?.pdfKey ?: return
+        val valid = withContext(Dispatchers.IO) {
+            range.start in 0..(source.text.get(first)?.length ?: 0) &&
+                range.end in 0..(source.text.get(last)?.length ?: 0)
+        }
+        if (pdfSource !== source) return
+        goToPage(range.startPage)
+        if (valid) pdfText.restore(com.xnotes.core.pdf.TextSelection.between(
+            com.xnotes.core.pdf.TextPos(range.startPage, range.start),
+            com.xnotes.core.pdf.TextPos(range.endPage, range.end),
+        ))
+    }
 
     /** Copies the PDF text selection, raw: the PDF's own order, line breaks and hyphens. */
     fun copyPdfText() {
@@ -5191,7 +5234,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
     }
 
     /** The text of the markdown file at [uri], or null when it cannot be read or is too big to be one. IO. */
-    private fun readMarkdown(uri: String): String? = runCatching {
+    internal fun readMarkdown(uri: String): String? = runCatching {
         appContext.contentResolver.openInputStream(android.net.Uri.parse(uri))?.use { input ->
             val out = java.io.ByteArrayOutputStream()
             val buf = ByteArray(64 * 1024)
@@ -5243,6 +5286,20 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
 
     /** Discards a pending import (the user cancelled the name prompt). Nothing was copied yet. */
     fun cancelImport() { pendingImport = null }
+
+    suspend fun saveStudyNote(id: String, name: String, markdown: String): String? {
+        val root = browseRoot ?: return null
+        val library = com.xnotes.english.EnglishLibrary(appContext)
+        val source = library.source(id)
+        val parent = source?.uri?.takeIf { isUnderTree(it, root) }?.let(::parentDocIdOf)
+            ?: lastFolder?.takeIf { isUnderTree(it, root) }?.let(::browseDocId) ?: browseRootDocId(root)
+        val uri = withContext(Dispatchers.IO) {
+            createMarkdownNoteFile(root, parent, name, markdown)?.also { library.attach(id, it) }
+        } ?: return null
+        treeVersion++
+        openAsync(uri)
+        return uri
+    }
 
     /** Saves a pending import into [parentDocId] under [treeUri] as [rawName]; returns its URI, or null.
      *  Copies the picked file to a local temp first (the slow part, shown under the import loader), then
@@ -5502,6 +5559,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
             val key = com.xnotes.core.util.DocKeys.moved(documentKey(uri), from, to) ?: return null
             return android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, key.substringAfter('|')).toString()
         }
+        com.xnotes.english.EnglishLibrary(appContext).moved(::follow)
         autosaveScope.launch {
             setRecents(recentDocs.map { r -> follow(r.uri)?.let { r.copy(uri = it) } ?: r })
             val movedViews = folderViews.mapKeys { (k, _) -> com.xnotes.core.util.DocKeys.moved(k, from, to) ?: k }
@@ -10146,6 +10204,12 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
     fun flowCut() = flowCopySelection(cut = true)
 
     fun flowCopy() = flowCopySelection(cut = false)
+
+    fun flowStudyText(): String {
+        val selection = flowText.selection.normalized()
+        val paragraphs = liveFlow.paragraphs
+        return if (selection.collapsed) "" else CellIndex(paragraphs).textOf(paragraphs, selection)
+    }
 
     fun flowDeleteSelection() {
         val sel = flowText.selection.normalized()

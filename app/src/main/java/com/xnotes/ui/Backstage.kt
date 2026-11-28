@@ -1354,7 +1354,9 @@ private fun ExplorerSection(
         open = { previewing = null; calls.openFile(e.documentUri) },
         openBeside = calls.openBeside(e.documentUri)?.let { go -> { previewing = null; go() } },
         share = { calls.shareFile(e.documentUri) },
-        exportPdf = { calls.exportFilePdf(e.documentUri) },
+        exportPdf = if (DocumentKind.ofName(e.name)?.isEnglishMaterial == true) null else {
+            { calls.exportFilePdf(e.documentUri) }
+        },
         color = { c -> recolor(listOf(e), c) },
     )
 
@@ -1786,7 +1788,10 @@ private fun ExplorerSection(
                     val files = selection.filterNot { it.isDir }
                     val fg = palette.selectionForeground.toComposeColor()
                     if (selection.size == 1) ExplorerIcon(XnotesIcons.edit, stringResource(R.string.rename), fg) { renaming = selection.first(); selection.clear() }
-                    val pair = files.map { it.documentUri }.distinct().takeIf { it.size == 2 && files.size == selection.size }
+                    val pair = files.map { it.documentUri }.distinct().takeIf {
+                        it.size == 2 && files.size == selection.size &&
+                            files.none { file -> DocumentKind.ofName(file.name)?.isEnglishMaterial == true }
+                    }
                     if (pair != null) ExplorerIcon(XnotesIcons.split, stringResource(R.string.open_side_by_side), fg) { selection.clear(); calls.openSplit(pair[0], pair[1]) }
                     ExplorerIcon(XnotesIcons.moveToFolder, stringResource(R.string.move_to_folder), fg) { moving = selection.toList() }
                     ExplorerIcon(XnotesIcons.copy, stringResource(R.string.copy), fg) { clipboard = ClipItem(selection.toList(), false); selection.clear() }

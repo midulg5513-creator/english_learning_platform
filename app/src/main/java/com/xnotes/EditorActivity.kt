@@ -97,6 +97,10 @@ import com.xnotes.R
 import com.xnotes.canvas.StylusButtonLatch
 import com.xnotes.english.EnglishReaderActivity
 import com.xnotes.english.openEnglishNote
+import com.xnotes.english.EnglishLibrary
+import com.xnotes.english.EnglishPassage
+import com.xnotes.english.StudyRange
+import com.xnotes.english.StudySource
 import com.xnotes.english.EnglishStudySheet
 import com.xnotes.ui.DialogButton
 import com.xnotes.ui.Editor
@@ -154,6 +158,7 @@ class EditorActivity : ComponentActivity() {
     private var editor: Editor? = null
     // A PDF or markdown file handed to us by another app ("Open with" / Share); consumed once the editor is ready.
     private var pendingImport by mutableStateOf<Uri?>(null)
+    private var englishNavigation by mutableStateOf<Intent?>(null)
     // Whether the editor has composed; the first frame, and with it the system splash, waits for it.
     private var launched = false
 
@@ -168,7 +173,10 @@ class EditorActivity : ComponentActivity() {
         // The intent that started the task comes back whenever Android rebuilds it, from a saved state
         // or from Recents after the process died or the app was updated; it was handled the first time.
         val rebuilt = savedInstanceState != null || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
-        if (!rebuilt) pendingImport = importUri(intent)
+        if (!rebuilt) {
+            pendingImport = importUri(intent)
+            englishNavigation = studyIntent(intent)
+        }
         // An editor that a destroyed activity left behind may still be saving. This activity's is
         // built once that is done; on a cold start nothing is pending and the content is set at once.
         lifecycleScope.launch {
@@ -217,6 +225,8 @@ class EditorActivity : ComponentActivity() {
                                 onToggleFullscreen = ed::toggleFullscreen,
                                 importUri = pendingImport,
                                 onImportConsumed = { pendingImport = null },
+                                studyNavigation = englishNavigation,
+                                onStudyNavigationConsumed = { englishNavigation = null },
                             )
                             SideEffect { launched = true }
                         }
@@ -264,6 +274,18 @@ class EditorActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         importUri(intent)?.let { pendingImport = it }
+        studyIntent(intent)?.let { englishNavigation = it }
+    }
+
+    private fun studyIntent(intent: Intent) = intent.takeIf {
+        if (it.action != "$packageName.STUDY") return@takeIf false
+        val uri = it.data ?: return@takeIf false
+        if (uri.scheme != "content") return@takeIf false
+        if (it.hasExtra("createStudyNote")) {
+            uri.authority == "$packageName.fileprovider" && uri.pathSegments.firstOrNull() == "english_notes"
+        } else {
+            android.provider.DocumentsContract.isTreeUri(uri)
+        }
     }
 
     // The PDF or markdown uri carried by an inbound VIEW ("Open with") or SEND ("Share") intent, else null.
@@ -336,6 +358,7 @@ class EditorActivity : ComponentActivity() {
     }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun EditorScreen(
     editor: Editor,
@@ -343,6 +366,8 @@ private fun EditorScreen(
     onToggleFullscreen: () -> Unit,
     importUri: Uri? = null,
     onImportConsumed: () -> Unit = {},
+    studyNavigation: Intent? = null,
+    onStudyNavigationConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
@@ -363,7 +388,13 @@ private fun EditorScreen(
     // (editor.noteOpen). Every launch starts on backstage.
     var backstageView by remember { mutableStateOf(com.xnotes.ui.BackstageView.HOME) }
     var englishStudyOpen by remember { mutableStateOf(false) }
-    var englishPassage by remember { mutableStateOf("") }
+    var englishPassage by remember { mutableStateOf(EnglishPassage("")) }
+    var generalNotes by remember { mutableStateOf(false) }
+    var englishSource by remember { mutableStateOf<StudySource?>(null) }
+    var englishNotes by remember { mutableStateOf(false) }
+    var englishListening by remember { mutableStateOf(false) }
+    val englishLibrary = remember(context) { EnglishLibrary(context) }
+    val wideStudy = LocalConfiguration.current.screenWidthDp >= 840
     var showShareChooser by remember { mutableStateOf(false) }
     var guardAction by remember { mutableStateOf<GuardRequest?>(null) }
     var pendingAfterSave by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -933,7 +964,12 @@ private fun EditorScreen(
                 dir.listFiles()?.forEach { it.delete() } // keep only the file we're about to share
                 val file = java.io.File(dir, "$stem${kindOf(uriStr).suffix}")
                 java.io.FileOutputStream(file).use { o -> editor.copyFileTo(uriStr, o) }
-                launchShare(file, stem, "application/octet-stream")
+                val mime = when (kindOf(uriStr)) {
+                    com.xnotes.core.util.DocumentKind.EPUB -> "application/epub+zip"
+                    com.xnotes.core.util.DocumentKind.TXT -> "text/plain"
+                    else -> "application/octet-stream"
+                }
+                launchShare(file, stem, mime)
             }.onFailure { editor.message = context.getString(R.string.err_share_note) }
         }
     }
@@ -1074,6 +1110,31 @@ private fun EditorScreen(
         }
     }
 
+    LaunchedEffect(studyNavigation) {
+        val request = studyNavigation ?: return@LaunchedEffect
+        onStudyNavigationConsumed()
+        val uri = request.data?.toString() ?: return@LaunchedEffect
+        guardedAll {
+            scope.launch {
+                if (editor.browseRoot == null) editor.useInternalStorage()
+                val noteId = request.getStringExtra("createStudyNote")
+                if (noteId != null) {
+                    val markdown = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { editor.readMarkdown(uri) }
+                    val name = displayNameOf(resolver, Uri.parse(uri))?.removeSuffix(".md") ?: "学习笔记"
+                    if (markdown == null || editor.saveStudyNote(noteId, name, markdown) == null) {
+                        editor.say("无法保存学习笔记，请重试。")
+                    }
+                } else {
+                    if (!editor.isSameDocument(editor.currentUri.orEmpty(), uri)) openInto(editor, uri)
+                    val range = request.getIntArrayExtra("studyRange")
+                    if (range?.size == 4 && editor.currentUri?.let { editor.isSameDocument(it, uri) } == true) {
+                        editor.jumpToStudyRange(StudyRange(range[0], range[1], range[2], range[3]))
+                    }
+                }
+            }
+        }
+    }
+
     // In fullscreen the window runs edge to edge and the swipe-in system bars are transient, so
     // zero the content insets: otherwise their inset animates 0 -> N -> 0 and resizes the canvas,
     // forcing a re-render every time the bars hide. Non-fullscreen keeps the normal bar insets.
@@ -1100,12 +1161,17 @@ private fun EditorScreen(
                 },
                 onImportPdf = { importPdfLauncher.launch(arrayOf("application/pdf")) },
                 onImportEnglish = { importEnglishLauncher.launch(arrayOf("application/epub+zip", "text/plain")) },
-                onEnglishAssistant = { englishPassage = ""; englishStudyOpen = true },
+                onEnglishAssistant = {
+                    englishPassage = EnglishPassage("")
+                    englishSource = null
+                    generalNotes = true
+                    englishStudyOpen = true
+                },
                 onOpenFile = { uri -> guarded(editor) { openTreeFile(uri) } },
                 onPickRoot = { pickRootLauncher.launch(null) },
                 // A PDF is shared as the file it is; only a note or a canvas has a second form to offer.
                 onShareFile = { uri ->
-                    if (kindOf(uri) == com.xnotes.core.util.DocumentKind.PDF) {
+                    if (kindOf(uri).let { it == com.xnotes.core.util.DocumentKind.PDF || it.isEnglishMaterial }) {
                         shareFile(uri, asPdf = false)
                     } else {
                         pendingShareUri = uri
@@ -1121,7 +1187,8 @@ private fun EditorScreen(
                 onOpenSplit = { first, second -> guardedAll { openSplit(first, second) } },
                 onShareFiles = { uris -> shareFiles(uris) },
                 onOpenBeside = { uri ->
-                    editor.currentUri?.takeIf { !editor.isSameDocument(it, uri) }?.let { first -> { guardedAll { openSplit(first, uri) } } }
+                    editor.currentUri?.takeIf { !kindOf(uri).isEnglishMaterial && !editor.isSameDocument(it, uri) }
+                        ?.let { first -> { guardedAll { openSplit(first, uri) } } }
                 },
                 onExportPdfs = { picked, name, onStarted ->
                     pendingPdfs = PendingPdfs(picked, onStarted)
@@ -1230,9 +1297,54 @@ private fun EditorScreen(
                     insertPdfLauncher.launch(arrayOf("application/pdf"))
                 },
             )
-            SplitHost(editor, actions) { text ->
-                englishPassage = text
+            Column(Modifier.fillMaxSize()) {
+            val active = editor.active
+            val pdfUri = active.currentUri?.takeIf { active.hasPdf }
+            if (pdfUri != null) androidx.compose.material3.TextButton(onClick = {
+                englishNotes = !englishNotes
+                englishStudyOpen = false
+            }) { androidx.compose.material3.Text("本篇笔记") }
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+            SplitHost(editor, actions, onAskNote = { text ->
+                englishSource = null
+                englishPassage = EnglishPassage(text)
+                generalNotes = true
+                englishNotes = false
                 englishStudyOpen = true
+            }) { source, passage, action ->
+                generalNotes = false
+                englishSource = source
+                englishPassage = passage
+                when (action) {
+                    "note" -> openEnglishNote(context, displayNameOf(resolver, Uri.parse(source.uri)) ?: "PDF", passage.selection, "", linkedSource = source)
+                    "listen" -> englishListening = true
+                    else -> { englishNotes = false; englishStudyOpen = true }
+                }
+            }
+            }
+            if (wideStudy && pdfUri != null && englishNotes) Column(Modifier.width(320.dp)) {
+                com.xnotes.english.StudyNotesPanel(englishLibrary.notes(englishLibrary.material(pdfUri))) {
+                    com.xnotes.english.openStudyDocument(context, it.uri)
+                }
+            }
+            if (wideStudy && pdfUri != null && englishStudyOpen) Column(Modifier.width(360.dp)) {
+                EnglishStudySheet(
+                    englishPassage.selection, { englishStudyOpen = false }, { quote, answer ->
+                        openEnglishNote(context, active.title, quote, answer, linkedSource = englishSource)
+                        englishStudyOpen = false
+                    }, englishPassage, englishSource?.let { englishLibrary.session(it) }
+                        ?: englishLibrary.noteSession(active.currentUri, englishPassage.selection),
+                    inline = true, generalNotes = generalNotes,
+                )
+            }
+            }
+            if (!wideStudy && pdfUri != null && englishNotes) androidx.compose.material3.ModalBottomSheet(onDismissRequest = { englishNotes = false }) {
+                com.xnotes.english.StudyNotesPanel(englishLibrary.notes(englishLibrary.material(pdfUri))) {
+                    englishNotes = false
+                    com.xnotes.english.openStudyDocument(context, it.uri)
+                }
+            }
             }
         }
     }
@@ -1376,16 +1488,21 @@ private fun EditorScreen(
     }
     if (showSaving && saving) SavingDialog()
 
-    if (englishStudyOpen) EnglishStudySheet(
-        passageText = englishPassage,
+    if (englishStudyOpen && !(wideStudy && editor.active.noteOpen && editor.active.hasPdf)) EnglishStudySheet(
+        passageText = englishPassage.selection,
+        passage = englishPassage,
+        session = englishSource?.let { englishLibrary.session(it) }
+            ?: englishLibrary.noteSession(editor.active.currentUri.takeIf { englishPassage.selection.isNotBlank() }, englishPassage.selection),
+        generalNotes = generalNotes,
         onDismiss = { englishStudyOpen = false },
         onSaveAnswer = { passage, answer ->
             runCatching {
-                openEnglishNote(context, "English study", passage, answer)
+                openEnglishNote(context, if (generalNotes) "笔记助手" else "English study", passage, answer, linkedSource = englishSource)
                 englishStudyOpen = false
             }.onFailure { editor.message = it.message ?: "无法保存英语笔记" }
         },
     )
+    if (englishListening) com.xnotes.english.EnglishListeningDialog(englishPassage.selection) { englishListening = false }
 }
 
 /** A pending "unsaved changes" prompt: the pane it asks about, and what to run once it's settled. */
@@ -1526,7 +1643,7 @@ private val SwallowTouches = Modifier.pointerInput(Unit) {
  * when the split opens, closes or the device turns.
  */
 @Composable
-private fun SplitHost(editor: Editor, actions: PaneActions, onEnglishStudy: (String) -> Unit) {
+private fun SplitHost(editor: Editor, actions: PaneActions, onAskNote: (String) -> Unit, onEnglishStudy: (StudySource, EnglishPassage, String) -> Unit) {
     val second = editor.secondary
     val split = editor.noteOpen && second?.noteOpen == true
     // A pane that closed on its own leaves the other one full-screen; once neither is open the
@@ -1567,6 +1684,7 @@ private fun SplitHost(editor: Editor, actions: PaneActions, onEnglishStudy: (Str
                 app = editor,
                 actions = actions,
                 onEnglishStudy = onEnglishStudy,
+                onAskNote = onAskNote,
                 closable = split,
                 modifier = paneSize(firstExtent),
             )
@@ -1577,6 +1695,7 @@ private fun SplitHost(editor: Editor, actions: PaneActions, onEnglishStudy: (Str
                 app = editor,
                 actions = actions,
                 onEnglishStudy = onEnglishStudy,
+                onAskNote = onAskNote,
                 closable = split,
                 modifier = paneOffset(if (split) firstExtent else 0.dp).then(paneSize(secondExtent)),
             )
@@ -1608,7 +1727,8 @@ private fun EditorPane(
     editor: Editor,
     app: Editor,
     actions: PaneActions,
-    onEnglishStudy: (String) -> Unit,
+    onEnglishStudy: (StudySource, EnglishPassage, String) -> Unit,
+    onAskNote: (String) -> Unit,
     closable: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -1754,7 +1874,7 @@ private fun EditorPane(
                             com.xnotes.ui.ScreenshotMenu(editor, onShare = actions.onShareImage)
                             com.xnotes.ui.TextStyleBar(editor)
                             com.xnotes.ui.LongPressMenu(editor, onInsertImageAt = { c -> actions.onInsertImage(editor, c) })
-                            com.xnotes.ui.FlowEditMenu(editor)
+                            com.xnotes.ui.FlowEditMenu(editor, onAskNote)
                             com.xnotes.ui.PdfSelectionMenu(editor, onEnglishStudy)
                             com.xnotes.ui.MarkupNotePeek(editor)
                             com.xnotes.ui.MarkupMenu(editor)

@@ -41,11 +41,18 @@ class PdfTextController(
     var selection: TextSelection? = null
         private set
 
+    fun restore(range: TextSelection) {
+        clear()
+        selection = range
+        requestRender()
+    }
+
     /** A selecting gesture ended with text selected: time to show its menu. */
     var onSettled: () -> Unit = {}
 
     /** The selection ended. */
     var onCleared: () -> Unit = {}
+    var onNoTextLayer: () -> Unit = {}
 
     /** A long press selected a word: a short haptic tick. */
     var onHaptic: () -> Unit = {}
@@ -96,7 +103,7 @@ class PdfTextController(
         texts.request(page) {
             if (gen != pressGen) return@request
             val text = texts.peek(page)
-            if (text == null) noText() else selectWord(page, text, pageLocal, noText)
+            if (text == null) { onNoTextLayer(); noText() } else selectWord(page, text, pageLocal, noText)
             if (!pressing && selection != null) onSettled()
         }
     }
@@ -135,6 +142,7 @@ class PdfTextController(
     }
 
     private fun selectWord(page: Int, text: PageText, pageLocal: Pt, noText: () -> Unit) {
+        if (text.length == 0) { onNoTextLayer(); return noText() }
         // A press in room inserted into the page is off its text.
         val at = state.document.pages.getOrNull(page)?.sourcePoint(pageLocal) ?: return noText()
         val x = (at.x * ptPerPx).toFloat()

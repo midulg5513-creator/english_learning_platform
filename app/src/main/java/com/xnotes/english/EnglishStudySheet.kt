@@ -52,14 +52,18 @@ fun EnglishStudySheet(
     onDismiss: () -> Unit,
     onSaveAnswer: (String, String) -> Unit,
     passage: EnglishPassage = EnglishPassage(passageText),
+    session: String = "general",
+    inline: Boolean = false,
+    generalNotes: Boolean = false,
 ) {
     val context = LocalContext.current
     val preferences = remember(context) { EnglishAiPreferences(context) }
     val assistant = remember { EnglishStudyAi() }
     val scope = rememberCoroutineScope()
     var settings by remember { mutableStateOf(preferences.read()) }
-    var turns by remember(passageText) { mutableStateOf(emptyList<EnglishAiTurn>()) }
-    var question by remember(passageText) { mutableStateOf("") }
+    val library = remember(context) { EnglishLibrary(context) }
+    var turns by remember(session) { mutableStateOf(library.turns(session)) }
+    var question by remember(session) { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var settingsOpen by remember { mutableStateOf(false) }
@@ -81,8 +85,10 @@ fun EnglishStudySheet(
                     passage,
                     prompt,
                     previous,
+                    generalNotes,
                 )
                 turns = (previous + EnglishAiTurn(prompt, answer)).takeLast(6)
+                library.saveTurns(session, turns)
                 if (kind == "自由提问" && question.trim() == prompt.text) question = ""
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -94,21 +100,26 @@ fun EnglishStudySheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val content: @Composable () -> Unit = {
         Column(
             Modifier.fillMaxWidth().heightIn(max = 760.dp).padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("英语学习", style = MaterialTheme.typography.headlineSmall)
+                    Text(if (generalNotes) "笔记助手" else "英语学习", style = MaterialTheme.typography.headlineSmall)
                     Text(
                         if (passageText.isBlank()) "直接提问，或在阅读中选择文字后查询。"
-                        else "基于当前选文学习，也可以继续自由提问。",
+                        else if (generalNotes) "围绕当前选文提问。" else "基于当前选文学习，也可以继续自由提问。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                TextButton(enabled = turns.isNotEmpty() && !busy, onClick = {
+                    turns = emptyList()
+                    library.saveTurns(session, turns)
+                }) { Text("清空") }
+                if (inline) TextButton(onClick = onDismiss) { Text("关闭") }
                 IconButton(onClick = { settingsOpen = true }) {
                     Icon(Icons.Default.Settings, contentDescription = "AI 设置")
                 }
@@ -129,10 +140,9 @@ fun EnglishStudySheet(
             if (passageText.isNotBlank()) Row(
                 Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedButton(onClick = { ask("自动讲解") }, enabled = !busy) { Text("AI 学习") }
-                OutlinedButton(onClick = { ask("词汇") }, enabled = !busy) { Text("词义") }
-                OutlinedButton(onClick = { ask("短语") }, enabled = !busy) { Text("短语") }
-                OutlinedButton(onClick = { ask("句段") }, enabled = !busy) { Text("句段") }
+                OutlinedButton(onClick = { ask(if (generalNotes) "总结笔记选文" else "自动讲解") }, enabled = !busy) {
+                    Text(if (generalNotes) "总结选文" else "AI 讲解")
+                }
             }
             HorizontalDivider()
             LazyColumn(
@@ -140,7 +150,7 @@ fun EnglishStudySheet(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (turns.isEmpty() && !busy) item {
-                    Text("AI 回答和追问记录会暂存在本次打开的学习面板中。",
+                    Text("暂无对话",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -148,10 +158,10 @@ fun EnglishStudySheet(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(turn.question.label, style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold)
-                        EnglishAnswer(turn.answer)
-                        TextButton(onClick = { onSaveAnswer(passageText, turn.answer.plainText) }) {
+                        TextButton(onClick = { onSaveAnswer(passageText, "## ${turn.question.label}\n\n${turn.answer.plainText}") }) {
                             Text("保存到笔记")
                         }
+                        EnglishAnswer(turn.answer)
                         HorizontalDivider()
                     }
                 }
@@ -169,7 +179,7 @@ fun EnglishStudySheet(
                 onValueChange = { if (it.length <= AI_QUESTION_LIMIT) question = it },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("直接问 AI") },
-                placeholder = { Text("例如：这里的 turn out 为什么这样用？") },
+                placeholder = { Text(if (generalNotes) "例如：这段笔记有哪些待办事项？" else "例如：这里的 turn out 为什么这样用？") },
                 maxLines = 3,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = {
@@ -183,6 +193,7 @@ fun EnglishStudySheet(
             Spacer(Modifier.height(12.dp))
         }
     }
+    if (inline) content() else ModalBottomSheet(onDismissRequest = onDismiss) { content() }
 
     if (settingsOpen) EnglishAiSettingsDialog(
         initial = settings,
