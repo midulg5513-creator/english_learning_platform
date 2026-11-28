@@ -44,6 +44,7 @@ class PaperView(context: Context) : View(context) {
     var onInk: (Ink) -> Unit = {}
     var onErase: (Set<String>) -> Unit = {}
     var onSelection: (Int, Int) -> Unit = { _, _ -> }
+    var onWord: (Int) -> Unit = {}
     private val canvasBounds = RectF()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val strokeRenderer by lazy { CanvasStrokeRenderer.create() }
@@ -52,8 +53,8 @@ class PaperView(context: Context) : View(context) {
     private var points = mutableListOf<InkPoint>()
     private val erased = linkedSetOf<String>()
     private var pointer = -1
-    private var selectStart = -1
-    private var selectEnd = -1
+    private var selectStart: Glyph? = null
+    private var selectEnd: Glyph? = null
     private var panX = 0f
     private var panY = 0f
     private var zoom = 1f
@@ -108,7 +109,8 @@ class PaperView(context: Context) : View(context) {
         val x = (width - w * zoom) / 2 + panX
         val y = (height - h * zoom) / 2 + panY
         canvasBounds.set(x, y, x + w * zoom, y + h * zoom)
-        canvas.drawColor(Color.rgb(233, 237, 237))
+        paint.color = Color.rgb(233, 237, 237)
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
         val save = canvas.save()
         canvas.clipRect(canvasBounds)
         paint.color = Color.WHITE
@@ -121,8 +123,10 @@ class PaperView(context: Context) : View(context) {
                 canvas.drawLine(canvasBounds.left, lineY, canvasBounds.right, lineY, paint)
             }
         } else canvas.drawBitmap(bitmap, null, canvasBounds, paint)
-        val live = if (selectStart >= 0 && selectEnd >= 0) {
-            page?.boxes(minOf(selectStart, selectEnd), maxOf(selectStart, selectEnd) + 1).orEmpty()
+        val first = selectStart
+        val last = selectEnd
+        val live = if (first != null && last != null) {
+            page?.boxes(minOf(first.start, last.start), maxOf(first.end, last.end)).orEmpty()
         } else emptyList()
         paint.color = Color.argb(92, 225, 172, 49)
         (highlights + live).forEach {
@@ -148,8 +152,8 @@ class PaperView(context: Context) : View(context) {
         canvas.restoreToCount(save)
     }
 
-    private fun glyph(x: Float, y: Float): Int {
-        if (!canvasBounds.contains(x, y)) return -1
+    private fun glyph(x: Float, y: Float): Glyph? {
+        if (!canvasBounds.contains(x, y)) return null
         val nx = (x - canvasBounds.left) / canvasBounds.width()
         val ny = (y - canvasBounds.top) / canvasBounds.height()
         return page?.glyphs?.asSequence()?.filter {
@@ -158,7 +162,7 @@ class PaperView(context: Context) : View(context) {
             val b = it.bounds
             val distance = maxOf(b.left - nx, nx - b.right, 0f)
             distance + kotlin.math.abs((b.top + b.bottom) / 2 - ny) * .6f
-        }?.takeIf { nx >= it.bounds.left - .035f && nx <= it.bounds.right + .035f }?.start ?: -1
+        }?.takeIf { nx >= it.bounds.left - .035f && nx <= it.bounds.right + .035f }
     }
 
     private fun sample(x: Float, y: Float, pressure: Float) {
@@ -184,8 +188,8 @@ class PaperView(context: Context) : View(context) {
         if (mode == PaperTool.Select || !canvasBounds.contains(x, y)) return false
         writingTool = mode
         pointer = event.getPointerId(index)
-        selectStart = -1
-        selectEnd = -1
+        selectStart = null
+        selectEnd = null
         sample(x, y, event.getPressure(index))
         return true
     }
@@ -208,7 +212,7 @@ class PaperView(context: Context) : View(context) {
             MotionEvent.ACTION_POINTER_DOWN -> if (writingTool == null) {
                 if (!beginWriting(event, event.actionIndex)) {
                     gesture = true
-                    selectStart = -1
+                    selectStart = null
                 }
             }
             MotionEvent.ACTION_MOVE -> {
@@ -219,9 +223,8 @@ class PaperView(context: Context) : View(context) {
                     if (writingTool != null) {
                         for (j in 0 until event.historySize) sample(event.getHistoricalX(i, j), event.getHistoricalY(i, j), event.getHistoricalPressure(i, j))
                         sample(x, y, event.getPressure(i))
-                    } else if (!gesture && selectStart >= 0) {
-                        val hit = glyph(x, y)
-                        if (hit >= 0) selectEnd = hit
+                    } else if (!gesture && selectStart != null) {
+                        glyph(x, y)?.let { selectEnd = it }
                     } else if (!scale.isInProgress && event.pointerCount == 1) {
                         panX += x - lastX
                         panY += y - lastY
@@ -236,9 +239,14 @@ class PaperView(context: Context) : View(context) {
                     sample(event.getX(event.actionIndex), event.getY(event.actionIndex), event.getPressure(event.actionIndex))
                     if (points.isNotEmpty()) onInk(Ink(points.toList(), writingTool == PaperTool.Marker))
                     if (erased.isNotEmpty()) onErase(erased.toSet())
-                } else if (!gesture && selectStart >= 0 && selectEnd >= 0) {
-                    onSelection(selectStart, selectEnd)
-                    performClick()
+                } else if (!gesture) {
+                    val first = selectStart
+                    val last = glyph(event.getX(event.actionIndex), event.getY(event.actionIndex)) ?: selectEnd
+                    if (first != null && last != null) {
+                        if (first == last && first == selectEnd) onWord(first.start)
+                        else onSelection(minOf(first.start, last.start), maxOf(first.end, last.end))
+                        performClick()
+                    }
                 }
                 resetGesture()
             }
@@ -251,8 +259,8 @@ class PaperView(context: Context) : View(context) {
     private fun resetGesture() {
         writingTool = null
         pointer = -1
-        selectStart = -1
-        selectEnd = -1
+        selectStart = null
+        selectEnd = null
         points.clear()
         erased.clear()
         parent.requestDisallowInterceptTouchEvent(false)

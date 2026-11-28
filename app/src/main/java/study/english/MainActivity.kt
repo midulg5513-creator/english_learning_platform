@@ -38,6 +38,7 @@ class StudyModel(application: Application) : AndroidViewModel(application) {
     private val prefs = AiPreferences(application)
     private val ai = StudyAi()
     val library = store.dao.materials().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val folders = store.dao.folders().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     var config by mutableStateOf(prefs.read()); private set
     var material by mutableStateOf<Material?>(null); private set
     var notes by mutableStateOf(emptyList<Annotation>()); private set
@@ -46,7 +47,12 @@ class StudyModel(application: Application) : AndroidViewModel(application) {
     var chapters by mutableStateOf(emptyList<Section>()); private set
     var page by mutableStateOf<PdfPage?>(null); private set
     var selection by mutableStateOf<Anchor?>(null); private set
-    var explanation by mutableStateOf(""); private set
+    var turns by mutableStateOf(emptyList<AiTurn>()); private set
+    var assistantTurns by mutableStateOf(emptyList<AiTurn>()); private set
+    var assistantPassage by mutableStateOf(AiPassage("")); private set
+    var assistantAnchor by mutableStateOf<Anchor?>(null); private set
+    private var assistantPrepared = false
+    val explanation get() = turns.lastOrNull()?.answer?.noteText.orEmpty()
     var lookupBusy by mutableStateOf(false); private set
     var busy by mutableStateOf(false); private set
     var message by mutableStateOf("")
@@ -60,6 +66,7 @@ class StudyModel(application: Application) : AndroidViewModel(application) {
     private var pendingWrite: Job? = null
     private var writeRevision = 0
     private var aiJob: Job? = null
+    private var assistantJob: Job? = null
     private var pdf: PdfSession? = null
     private var speechId = ""
     private var speechIndex = -1
@@ -73,7 +80,58 @@ class StudyModel(application: Application) : AndroidViewModel(application) {
     var undoAvailable by mutableStateOf(false); private set
     var redoAvailable by mutableStateOf(false); private set
 
-    fun import(uri: Uri) = operation { open(store.import(uri)) }
+    fun import(uri: Uri, folderId: String? = null) = operation { open(store.import(uri, folderId)) }
+
+    fun createFolder(name: String, parentId: String?) = operation {
+        val cleaned = name.trim()
+        require(cleaned.isNotBlank()) { "文件夹名称不能为空" }
+        require(cleaned.length <= 60) { "文件夹名称不能超过 60 个字符" }
+        require(parentId == null || folders.value.any { it.id == parentId }) { "目标文件夹不存在" }
+        store.dao.addFolder(StudyFolder(UUID.randomUUID().toString(), cleaned, parentId))
+    }
+
+    fun renameFolder(folder: StudyFolder, name: String) = operation {
+        val cleaned = name.trim()
+        require(cleaned.isNotBlank()) { "文件夹名称不能为空" }
+        require(cleaned.length <= 60) { "文件夹名称不能超过 60 个字符" }
+        store.dao.renameFolder(folder.id, cleaned)
+    }
+
+    fun moveFolder(folder: StudyFolder, parentId: String?) = operation {
+        val foldersById = folders.value.associateBy { it.id }
+        var ancestor = parentId
+        while (ancestor != null) {
+            require(ancestor != folder.id) { "不能把文件夹移动到自身或其子文件夹" }
+            ancestor = foldersById[ancestor]?.parentId
+        }
+        store.dao.moveFolder(folder.id, parentId)
+    }
+
+    fun deleteFolder(folder: StudyFolder) = operation {
+        store.database.withTransaction {
+            store.dao.moveFolderMaterials(folder.id, folder.parentId)
+            store.dao.moveChildFolders(folder.id, folder.parentId)
+            store.dao.deleteFolder(folder.id)
+        }
+        message = "文件夹已删除，里面的资料和子文件夹已移到上一级"
+    }
+
+    fun renameMaterial(item: Material, title: String) = operation {
+        val cleaned = title.trim()
+        require(cleaned.isNotBlank()) { "文件名不能为空" }
+        require(cleaned.length <= 180) { "文件名不能超过 180 个字符" }
+        store.dao.renameMaterial(item.id, cleaned)
+    }
+
+    fun moveMaterial(item: Material, folderId: String?) = operation {
+        require(folderId == null || folders.value.any { it.id == folderId }) { "目标文件夹不存在" }
+        store.dao.moveMaterial(item.id, folderId)
+    }
+
+    fun deleteMaterial(item: Material) = operation {
+        store.delete(item)
+        message = "资料和关联笔记已删除"
+    }
 
     private fun operation(block: suspend () -> Unit) {
         if (busy) return
@@ -136,6 +194,7 @@ class StudyModel(application: Application) : AndroidViewModel(application) {
     fun close() {
         stop()
         updateSelection(null)
+        resetAssistant()
         val oldJob = pageJob
         oldJob?.cancel()
         val old = pdf
@@ -151,41 +210,120 @@ class StudyModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun updateSelection(anchor: Anchor?) {
-        aiJob?.cancel()
-        lookupBusy = false
-        explanation = ""
+        if (anchor != selection) resetLookup()
         selection = anchor
     }
 
-    fun select(from: Int, to: Int = from, sentence: Boolean = false) {
+    private fun resetLookup() {
+        aiJob?.cancel()
+        lookupBusy = false
+        turns = emptyList()
+    }
+
+    private fun resetAssistant() {
+        assistantJob?.cancel()
+        assistantTurns = emptyList()
+        assistantPassage = AiPassage("")
+        assistantAnchor = null
+        assistantPrepared = false
+    }
+
+    fun prepareAssistant() {
+        val anchor = selection
+        val passage = anchor?.let(::passageFor) ?: AiPassage("")
+        if (!assistantPrepared || passage != assistantPassage) assistantTurns = emptyList()
+        assistantPassage = passage
+        assistantAnchor = anchor
+        assistantPrepared = true
+    }
+
+    fun askAssistant(question: String) {
+        val prompt = question.trim()
+        if (prompt.isBlank() || lookupBusy) return
+        if (prompt.length > AI_QUESTION_LIMIT) {
+            message = "问题不能超过 $AI_QUESTION_LIMIT 个字符"
+            return
+        }
+        val history = assistantTurns
+        lookupBusy = true
+        assistantJob?.cancel()
+        assistantJob = viewModelScope.launch {
+            try {
+                val answer = ai.explain(config, assistantPassage,
+                    AiQuestion("自由提问", prompt), history)
+                ensureActive()
+                assistantTurns = (history + AiTurn(AiQuestion("自由提问", prompt), answer))
+                    .takeLast(AI_HISTORY_LIMIT)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { message = e.message ?: "AI 问答失败" }
+            finally { if (isActive) lookupBusy = false }
+        }
+    }
+
+    fun saveAssistantAnswer(answer: AiAnswer) {
+        note("ai", answer.noteText, assistantAnchor ?: pageAnchor())
+    }
+
+    private fun passageFor(position: Anchor): AiPassage {
+        if (position.start !in 0 until position.end || position.end > text.length) {
+            return AiPassage(position.quote)
+        }
+        return AiPassage(
+            position.quote.ifBlank { text.substring(position.start, position.end) },
+            text.substring((position.start - 400).coerceAtLeast(0), position.start),
+            text.substring(position.end, (position.end + 400).coerceAtMost(text.length)),
+        )
+    }
+
+    fun selectWord(offset: Int) {
+        val range = wordAt(text, offset) ?: return
+        selectRange(range.first, range.last + 1)
+    }
+
+    fun selectRange(from: Int, to: Int) {
         val source = text
-        val startWord = wordAt(source, minOf(from, to)) ?: return
-        val endWord = wordAt(source, maxOf(from, to)) ?: startWord
-        val line = if (sentence) sentences(source).find { from in it.start until it.end } else null
-        val start = line?.start ?: startWord.first
-        val end = line?.end ?: (endWord.last + 1)
+        val range = trimRange(source, minOf(from, to), maxOf(from, to)) ?: return
+        val start = range.first
+        val end = range.last + 1
         val chapter = chapters.getOrNull(section)
         val locator = if (material?.format == "epub" && chapter != null) epubLocator(chapter, start, end) else ""
-        updateSelection(Anchor(section, start, end, source.substring(start, end).replace(Regex("\\s+"), " "),
+        updateSelection(Anchor(section, start, end, source.substring(start, end),
             page?.boxes(start, end).orEmpty(), chapter?.resource.orEmpty(), locator))
     }
 
-    fun selectWholeSentence() { selection?.takeIf { it.start >= 0 }?.let { select(it.start, sentence = true) } }
+    fun expandSelection(extent: SelectionExtent) {
+        val selected = selection ?: return
+        val range = expandRange(text, selected.start, selected.end, extent, currentSentences(),
+            page?.paragraphStarts.orEmpty()) ?: return
+        selectRange(range.first, range.last + 1)
+    }
     fun manual(value: String) { if (value.isNotBlank()) updateSelection(Anchor(section, quote = value.trim())) }
     fun pageAnchor() = Anchor(section, resource = chapters.getOrNull(section)?.resource.orEmpty())
 
-    fun explain(kind: String) {
+    fun explain(kind: String) = ask(AiQuestion(kind))
+
+    fun followUp(question: String) {
+        if (turns.isEmpty() || question.isBlank()) return
+        ask(AiQuestion(turns.last().question.kind, question.trim()))
+    }
+
+    private fun ask(question: AiQuestion) {
+        if (lookupBusy) return
         val position = selection ?: return
-        if (position.quote.isBlank()) return
-        aiJob?.cancel()
+        val passage = passageFor(position)
+        if (passage.selection.isBlank()) return
+        if (passage.selection.length > AiPassage.MAX_SELECTION) {
+            message = "选文超过 ${AiPassage.MAX_SELECTION} 字符，请缩小范围后查询"
+            return
+        }
+        val history = turns
         lookupBusy = true
-        explanation = ""
-        val nearby = if (position.start >= 0 && position.end <= text.length)
-            text.substring((position.start - 220).coerceAtLeast(0), (position.end + 220).coerceAtMost(text.length))
-        else ""
         aiJob = viewModelScope.launch {
-            try { explanation = ai.explain(config, position.quote, nearby, kind) }
-            catch (e: CancellationException) { throw e }
+            try {
+                val answer = ai.explain(config, passage, question, history)
+                ensureActive()
+                turns = (history + AiTurn(question, answer)).takeLast(AI_HISTORY_LIMIT)
+            } catch (e: CancellationException) { throw e }
             catch (e: Exception) { message = e.message ?: "查询失败" }
             finally { if (isActive) lookupBusy = false }
         }
@@ -193,7 +331,13 @@ class StudyModel(application: Application) : AndroidViewModel(application) {
 
     fun saveConfig(input: AiSettings, test: Boolean) = operation {
         if (test) { ai.test(input); message = "AI 服务连接成功" }
-        else { withContext(Dispatchers.IO) { prefs.save(input) }; config = prefs.read(); message = "AI 设置已保存" }
+        else {
+            withContext(Dispatchers.IO) { prefs.save(input) }
+            val saved = prefs.read()
+            if (saved != config) { resetLookup(); resetAssistant() }
+            config = saved
+            message = "AI 设置已保存"
+        }
     }
 
     fun note(kind: String, body: String, anchor: Anchor = selection ?: pageAnchor(), existing: Annotation? = null) {

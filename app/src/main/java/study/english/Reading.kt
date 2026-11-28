@@ -24,7 +24,9 @@ import java.util.zip.ZipFile
 
 data class Section(val title: String, val text: String, val resource: String = "")
 data class Glyph(val start: Int, val end: Int, val bounds: Bounds)
-data class PdfPage(val bitmap: Bitmap, val text: String, val glyphs: List<Glyph>)
+data class PdfPage(val bitmap: Bitmap, val text: String, val glyphs: List<Glyph>, val paragraphStarts: List<Int>)
+
+private data class PdfText(val text: String, val glyphs: List<Glyph>, val paragraphStarts: List<Int>)
 
 class PdfSession(file: File) : AutoCloseable {
     private val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -45,7 +47,7 @@ class PdfSession(file: File) : AutoCloseable {
             }
         }
         val text = document?.let { runCatching { extract(it, index) }.getOrNull() }
-        return PdfPage(bitmap, text?.first.orEmpty(), text?.second.orEmpty())
+        return PdfPage(bitmap, text?.text.orEmpty(), text?.glyphs.orEmpty(), text?.paragraphStarts.orEmpty())
     }
 
     @Synchronized override fun close() {
@@ -53,13 +55,18 @@ class PdfSession(file: File) : AutoCloseable {
     }
 }
 
-private fun extract(doc: PDDocument, index: Int): Pair<String, List<Glyph>> {
+private fun extract(doc: PDDocument, index: Int): PdfText {
     val page = doc.getPage(index)
     val crop = page.cropBox
     val rotation = Math.floorMod(page.rotation, 360)
     val content = StringBuilder()
     val glyphs = mutableListOf<Glyph>()
+    val paragraphStarts = mutableListOf<Int>()
     val stripper = object : PDFTextStripper() {
+        override fun writeParagraphStart() {
+            if (paragraphStarts.lastOrNull() != content.length) paragraphStarts += content.length
+            super.writeParagraphStart()
+        }
         override fun writeString(text: String, positions: MutableList<TextPosition>) {
             positions.forEach { p ->
                 val value = p.unicode.orEmpty()
@@ -91,7 +98,7 @@ private fun extract(doc: PDDocument, index: Int): Pair<String, List<Glyph>> {
     stripper.startPage = index + 1
     stripper.endPage = index + 1
     stripper.getText(doc)
-    return content.toString() to glyphs
+    return PdfText(content.toString(), glyphs, paragraphStarts)
 }
 
 fun readSections(file: File, format: String): List<Section> {

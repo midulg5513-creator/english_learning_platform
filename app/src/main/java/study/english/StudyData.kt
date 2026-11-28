@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.room.*
+import androidx.room.migration.Migration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -15,13 +16,32 @@ import org.readium.r2.shared.util.mediatype.MediaType
 import java.io.File
 import java.util.UUID
 
-@Entity
+@Entity(
+    indices = [Index("folderId")],
+    foreignKeys = [ForeignKey(
+        entity = StudyFolder::class, parentColumns = ["id"], childColumns = ["folderId"], onDelete = ForeignKey.SET_NULL
+    )]
+)
 data class Material(
     @PrimaryKey val id: String,
     val title: String,
     val format: String,
     val added: Long,
-    val section: Int = 0
+    val section: Int = 0,
+    val folderId: String? = null
+)
+
+@Entity(
+    indices = [Index("parentId")],
+    foreignKeys = [ForeignKey(
+        entity = StudyFolder::class, parentColumns = ["id"], childColumns = ["parentId"], onDelete = ForeignKey.SET_NULL
+    )]
+)
+data class StudyFolder(
+    @PrimaryKey val id: String,
+    val name: String,
+    val parentId: String? = null,
+    val created: Long = System.currentTimeMillis()
 )
 
 @Entity(indices = [Index("materialId")], foreignKeys = [ForeignKey(
@@ -39,6 +59,24 @@ data class Annotation(
 @Dao
 interface StudyDao {
     @Query("SELECT * FROM Material ORDER BY added DESC") fun materials(): Flow<List<Material>>
+    @Query("SELECT * FROM StudyFolder ORDER BY created, name") fun folders(): Flow<List<StudyFolder>>
+    @Query("UPDATE Material SET folderId = :folderId WHERE id = :id")
+    suspend fun moveMaterial(id: String, folderId: String?)
+    @Query("UPDATE Material SET title = :title WHERE id = :id")
+    suspend fun renameMaterial(id: String, title: String)
+    @Query("DELETE FROM Material WHERE id = :id")
+    suspend fun deleteMaterial(id: String)
+    @Insert suspend fun addFolder(folder: StudyFolder)
+    @Query("UPDATE StudyFolder SET name = :name WHERE id = :id")
+    suspend fun renameFolder(id: String, name: String)
+    @Query("UPDATE StudyFolder SET parentId = :parentId WHERE id = :id")
+    suspend fun moveFolder(id: String, parentId: String?)
+    @Query("UPDATE Material SET folderId = :parentId WHERE folderId = :folderId")
+    suspend fun moveFolderMaterials(folderId: String, parentId: String?)
+    @Query("UPDATE StudyFolder SET parentId = :parentId WHERE parentId = :folderId")
+    suspend fun moveChildFolders(folderId: String, parentId: String?)
+    @Query("DELETE FROM StudyFolder WHERE id = :id")
+    suspend fun deleteFolder(id: String)
     @Query("SELECT * FROM Annotation WHERE materialId = :id ORDER BY created, id")
     suspend fun snapshot(id: String): List<Annotation>
     @Query("UPDATE Material SET section = :section WHERE id = :id")
@@ -48,9 +86,27 @@ interface StudyDao {
     @Delete suspend fun deleteAll(notes: List<Annotation>)
 }
 
-@Database(entities = [Material::class, Annotation::class], version = 1, exportSchema = false)
+@Database(entities = [Material::class, Annotation::class, StudyFolder::class], version = 2, exportSchema = false)
 abstract class StudyDatabase : RoomDatabase() {
     abstract fun study(): StudyDao
+
+    companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS StudyFolder (id TEXT NOT NULL, name TEXT NOT NULL, " +
+                        "parentId TEXT, created INTEGER NOT NULL, PRIMARY KEY(id), " +
+                        "FOREIGN KEY(parentId) REFERENCES StudyFolder(id) ON UPDATE NO ACTION ON DELETE SET NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_StudyFolder_parentId ON StudyFolder(parentId)")
+                db.execSQL(
+                    "ALTER TABLE Material ADD COLUMN folderId TEXT REFERENCES StudyFolder(id) " +
+                        "ON UPDATE NO ACTION ON DELETE SET NULL"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_Material_folderId ON Material(folderId)")
+            }
+        }
+    }
 }
 
 data class Bounds(val left: Float, val top: Float, val right: Float, val bottom: Float) {
@@ -94,20 +150,22 @@ fun epubLocator(chapter: Section, start: Int, end: Int): String {
 }
 
 class StudyStore(val context: Context) {
-    val database = Room.databaseBuilder(context, StudyDatabase::class.java, "study.db").build()
+    val database = Room.databaseBuilder(context, StudyDatabase::class.java, "study.db")
+        .addMigrations(StudyDatabase.MIGRATION_1_2)
+        .build()
     val dao = database.study()
     private val library = File(context.filesDir, "library").apply { mkdirs() }
 
     fun file(material: Material) = File(library, "${material.id}.${material.format}")
 
-    suspend fun import(uri: Uri): Material = withContext(Dispatchers.IO) {
+    suspend fun import(uri: Uri, folderId: String? = null): Material = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: error("无法读取文件名")
         val format = name.substringAfterLast('.', "").lowercase()
         require(format in setOf("pdf", "epub", "txt")) { "请选择 PDF、EPUB 或 UTF-8 TXT 文件" }
         val material = Material(UUID.randomUUID().toString(), name.substringBeforeLast('.'),
-            format, System.currentTimeMillis())
+            format, System.currentTimeMillis(), folderId = folderId)
         try {
             val input = resolver.openInputStream(uri) ?: error("无法打开文件")
             input.use { source -> file(material).outputStream().use { source.copyLimited(it, 150L * 1024 * 1024) } }
@@ -118,6 +176,11 @@ class StudyStore(val context: Context) {
             file(material).delete()
             throw e
         }
+    }
+
+    suspend fun delete(material: Material) {
+        dao.deleteMaterial(material.id)
+        withContext(Dispatchers.IO) { file(material).delete() }
     }
 
     fun validate(material: Material) {

@@ -1,6 +1,6 @@
 # 英语研读
 
-Android 12 及以上的英语精读笔记应用，面向平板。支持 PDF 原页手写、EPUB 和 TXT 的原文关联手写卡片，以及打字批注、语境查询和逐句朗读。
+Android 12 及以上的英语精读笔记应用，面向平板。支持 PDF 原页手写、EPUB 和 TXT 的原文关联手写卡片、打字批注、AI 查词与自由提问、逐句朗读，以及资料文件夹管理。
 
 ## 构建
 
@@ -37,10 +37,11 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 ## 数据和功能范围
 
 - 应用使用系统选择器导入资料，原文件与笔记均保存在本机。EPUB 支持无 DRM 的可重排正文，当前按章节提取正文，原书排版及插图不随正文呈现。
-- AI 设置使用支持 `/chat/completions` 的 HTTPS 地址、模型名称和用户密钥。仅在主动查询时发送选中内容与附近文字。笔迹、资料文件、历史笔记和密钥不进入请求正文。
+- AI 设置使用支持 `/chat/completions` 的 HTTPS 地址、模型名称和用户密钥。选文查询会发送选文、附近文字和最近 6 轮同选区问答。AI 助手可直接提问，有选文时可带上选文上下文；两种临时会话都只保留在当前资料打开期间。保存解释可将回答添加到本地笔记。
+- 资料库支持创建多级文件夹、移动或重命名文件夹与资料，以及删除文件夹或资料。删除文件夹会把其中资料和子文件夹移到上一级。资料删除会同时删除关联笔记。
 - 逐句朗读使用已下载的系统离线英语语音。扫描 PDF 可看、画与输入批注，手动粘贴的内容也能查询与朗读。
 - PDF 选文和朗读依赖文件的文字层及其阅读顺序。双栏等复杂版面的段落顺序可能有偏差。
-- PDF 副本保留原版面并叠加批注。Markdown 输出正文摘录与文字笔记。资料库 ZIP 可以恢复可编辑笔迹和笔记，恢复会导入为独立副本，备份不含 AI 密钥。
+- PDF 副本保留原版面并叠加批注。Markdown 输出正文摘录与文字笔记。资料库 ZIP 可以恢复资料、文件夹层级、可编辑笔迹和笔记，恢复会导入为独立副本，也兼容旧版备份。备份不含 AI 密钥。
 
 技术实现参考 [Jetpack Ink](https://developer.android.com/develop/ui/views/touch-and-input/stylus-input/ink-api)、[PdfBox-Android](https://github.com/TomRoush/PdfBox-Android) 和 [Readium Kotlin Toolkit](https://github.com/readium/kotlin-toolkit)。Jetpack Ink 绘制保存的笔画，PdfBox-Android 提取文字并导出带批注的 PDF，Readium 提供 EPUB 选文的位置数据格式。
 

@@ -109,6 +109,11 @@ class ExportData(private val store: StudyStore) {
 
     suspend fun backup(dest: Uri) {
         val materials = store.dao.materials().first()
+        val folders = store.dao.folders().first()
+        val folderRecords = JSONArray(folders.map { folder ->
+            JSONObject().put("id", folder.id).put("name", folder.name).put("parentId", folder.parentId ?: JSONObject.NULL)
+                .put("created", folder.created)
+        })
         val records = JSONArray()
         materials.forEach { item ->
             val notes = JSONArray(store.dao.snapshot(item.id).map {
@@ -116,12 +121,14 @@ class ExportData(private val store: StudyStore) {
                     .put("body", it.body).put("created", it.created)
             })
             records.put(JSONObject().put("id", item.id).put("format", item.format).put("title", item.title)
-                .put("section", item.section).put("added", item.added).put("notes", notes))
+                .put("section", item.section).put("added", item.added)
+                .put("folderId", item.folderId ?: JSONObject.NULL).put("notes", notes))
         }
         output(dest) { out ->
             ZipOutputStream(out.buffered()).use { zip ->
                 zip.putNextEntry(ZipEntry("study.json"))
-                zip.write(JSONObject().put("version", 1).put("materials", records).toString().toByteArray())
+                zip.write(JSONObject().put("version", 2).put("folders", folderRecords)
+                    .put("materials", records).toString().toByteArray())
                 zip.closeEntry()
                 materials.forEach { item ->
                     zip.putNextEntry(ZipEntry("documents/${item.id}.${item.format}"))
@@ -144,18 +151,55 @@ class ExportData(private val store: StudyStore) {
                 val bytes = java.io.ByteArrayOutputStream()
                 zip.getInputStream(manifest).use { it.copyLimited(bytes, 32L * 1024 * 1024) }
                 val meta = JSONObject(bytes.toString("UTF-8"))
-                require(meta.getInt("version") == 1) { "此备份版本需要较新的应用" }
+                val version = meta.getInt("version")
+                require(version in 1..2) { "此备份版本需要较新的应用" }
+                val folderRecords = if (version >= 2) meta.optJSONArray("folders") ?: JSONArray() else JSONArray()
                 val records = meta.getJSONArray("materials")
                 require(records.length() <= 1000) { "备份中的资料过多" }
+                require(folderRecords.length() <= 2000) { "备份中的文件夹过多" }
                 var total = 0L
                 store.database.withTransaction {
+                    val folderIds = mutableMapOf<String, String>()
+                    for (index in 0 until folderRecords.length()) {
+                        val obj = folderRecords.getJSONObject(index)
+                        val oldId = UUID.fromString(obj.getString("id")).toString()
+                        require(folderIds.put(oldId, UUID.randomUUID().toString()) == null) { "备份中的文件夹 ID 重复" }
+                    }
+                    val pendingFolders = (0 until folderRecords.length()).map { folderRecords.getJSONObject(it) }.toMutableList()
+                    val addedFolderIds = mutableSetOf<String>()
+                    while (pendingFolders.isNotEmpty()) {
+                        val ready = pendingFolders.filter { obj ->
+                            obj.isNull("parentId") || obj.getString("parentId") in addedFolderIds
+                        }
+                        require(ready.isNotEmpty()) { "备份中的文件夹层级无效" }
+                        ready.forEach { obj ->
+                            val oldId = UUID.fromString(obj.getString("id")).toString()
+                            val name = obj.getString("name").trim()
+                            require(name.isNotBlank() && name.length <= 60) { "备份中的文件夹名称无效" }
+                            val parentId = if (obj.isNull("parentId")) null else {
+                                val oldParent = UUID.fromString(obj.getString("parentId")).toString()
+                                require(oldParent in folderIds) { "备份中的上级文件夹不存在" }
+                                require(oldParent in addedFolderIds) { "备份中的文件夹层级无效" }
+                                folderIds.getValue(oldParent)
+                            }
+                            store.dao.addFolder(StudyFolder(folderIds.getValue(oldId), name, parentId,
+                                obj.optLong("created", System.currentTimeMillis())))
+                            addedFolderIds += oldId
+                        }
+                        pendingFolders.removeAll(ready.toSet())
+                    }
                     for (index in 0 until records.length()) {
                         val obj = records.getJSONObject(index)
                         val oldId = UUID.fromString(obj.getString("id")).toString()
                         val format = obj.getString("format")
                         require(format in setOf("pdf", "epub", "txt"))
+                        val folderId = if (version >= 2 && !obj.isNull("folderId")) {
+                            val oldFolderId = UUID.fromString(obj.getString("folderId")).toString()
+                            require(oldFolderId in folderIds) { "资料所在文件夹不存在" }
+                            folderIds.getValue(oldFolderId)
+                        } else null
                         val material = Material(UUID.randomUUID().toString(), obj.getString("title"), format,
-                            obj.getLong("added"), obj.getInt("section").coerceAtLeast(0))
+                            obj.getLong("added"), obj.getInt("section").coerceAtLeast(0), folderId)
                         val file = store.file(material).also { copied.add(it) }
                         val document = zip.getEntry("documents/$oldId.$format") ?: error("备份缺少原始资料")
                         zip.getInputStream(document).use { src -> file.outputStream().use {

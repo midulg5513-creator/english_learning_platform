@@ -35,6 +35,47 @@ fun wordAt(text: String, offset: Int): IntRange? {
     return start until end
 }
 
+enum class SelectionExtent { Sentence, Paragraph, PreviousSentence, NextSentence }
+
+internal fun expandRange(
+    text: String,
+    start: Int,
+    end: Int,
+    extent: SelectionExtent,
+    lines: List<Sentence>,
+    paragraphStarts: List<Int> = emptyList(),
+): IntRange? {
+    if (start !in 0 until end || end > text.length) return null
+    if (extent == SelectionExtent.Paragraph) {
+        val separators = if (paragraphStarts.size > 1) paragraphStarts.map { it until it }
+        else paragraphBreak.findAll(text).map { it.range }.toList()
+        val first = separators.lastOrNull { it.last < start }?.let { it.last + 1 } ?: 0
+        val last = separators.firstOrNull { it.first >= end }?.first ?: text.length
+        return trimRange(text, first, last)
+    }
+
+    val first = lines.indexOfFirst { it.end > start }
+    val last = lines.indexOfLast { it.start < end }
+    if (first < 0 || last < first) return null
+    return when (extent) {
+        SelectionExtent.Sentence -> minOf(start, lines[first].start) until maxOf(end, lines[last].end)
+        SelectionExtent.PreviousSentence -> (lines.getOrNull(first - 1)?.start ?: start) until end
+        SelectionExtent.NextSentence -> start until (lines.getOrNull(last + 1)?.end ?: end)
+        SelectionExtent.Paragraph -> error("Paragraph handled above")
+    }
+}
+
+private val paragraphBreak = Regex("""\n[ \t]*\n(?:[ \t]*\n)*""")
+
+internal fun trimRange(text: String, start: Int, end: Int): IntRange? {
+    if (start !in 0 until end || end > text.length) return null
+    var first = start
+    var last = end
+    while (first < last && text[first].isWhitespace()) first++
+    while (last > first && text[last - 1].isWhitespace()) last--
+    return if (first < last) first until last else null
+}
+
 internal fun displayPoint(x: Float, y: Float, width: Float, height: Float, rotation: Int): Pair<Float, Float> =
     when (rotation) {
         90 -> y / height to x / width
