@@ -1313,7 +1313,7 @@ private fun EditorScreen(
                 englishNotes = false
                 englishStudyOpen = true
             }) { source, passage, action ->
-                generalNotes = false
+                generalNotes = action == "ask"
                 englishSource = source
                 englishPassage = passage
                 when (action) {
@@ -1333,7 +1333,7 @@ private fun EditorScreen(
                     englishPassage.selection, { englishStudyOpen = false }, { quote, answer ->
                         openEnglishNote(context, active.title, quote, answer, linkedSource = englishSource)
                         englishStudyOpen = false
-                    }, englishPassage, englishSource?.let { englishLibrary.session(it) }
+                    }, englishPassage, englishSource?.let { englishLibrary.session(it, generalNotes) }
                         ?: englishLibrary.noteSession(active.currentUri, englishPassage.selection),
                     inline = true, generalNotes = generalNotes,
                 )
@@ -1491,7 +1491,7 @@ private fun EditorScreen(
     if (englishStudyOpen && !(wideStudy && editor.active.noteOpen && editor.active.hasPdf)) EnglishStudySheet(
         passageText = englishPassage.selection,
         passage = englishPassage,
-        session = englishSource?.let { englishLibrary.session(it) }
+        session = englishSource?.let { englishLibrary.session(it, generalNotes) }
             ?: englishLibrary.noteSession(editor.active.currentUri.takeIf { englishPassage.selection.isNotBlank() }, englishPassage.selection),
         generalNotes = generalNotes,
         onDismiss = { englishStudyOpen = false },

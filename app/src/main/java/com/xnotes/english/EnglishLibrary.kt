@@ -56,9 +56,9 @@ internal class EnglishLibrary(context: Context) {
         prefs.edit().putString(key, data.put("uri", uri).toString()).apply()
     }
 
-    fun session(source: StudySource): String {
+    fun session(source: StudySource, generalNotes: Boolean = false): String {
         val key = "${material(source.uri)}:${source.range}:${source.quote}"
-        return hash(key)
+        return hash(if (generalNotes) "general:$key" else key)
     }
 
     fun noteSession(uri: String?, quote: String): String =

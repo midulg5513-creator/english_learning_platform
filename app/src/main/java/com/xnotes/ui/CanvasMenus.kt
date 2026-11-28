@@ -745,6 +745,11 @@ fun PdfSelectionMenu(editor: Editor, onEnglishStudy: (com.xnotes.english.StudySo
                     onDismissRequest = { overflowOpen = false },
                     properties = PopupProperties(focusable = false),
                 ) {
+                    MenuItem("问 AI", onClick = {
+                        overflowOpen = false
+                        editor.dismissPdfTextMenu()
+                        editor.readStudySelection("ask", onEnglishStudy)
+                    })
                     MenuItem("做笔记", onClick = {
                         overflowOpen = false
                         editor.dismissPdfTextMenu()
