@@ -113,7 +113,7 @@ interface TextEditHost {
  * (tap to commit, drag to scroll).
  */
 @Composable
-fun TextEditorOverlay(editor: TextEditHost, field: EditingField) {
+fun TextEditorOverlay(editor: TextEditHost, field: EditingField, onAsk: ((String) -> Unit)? = null) {
     val density = LocalDensity.current
     val palette = LocalPalette.current
     var value by remember { mutableStateOf(TextFieldValue(field.text, TextRange(field.text.length))) }
@@ -210,10 +210,23 @@ fun TextEditorOverlay(editor: TextEditHost, field: EditingField) {
             ),
             cursorBrush = SolidColor(palette.accent.toComposeColor()),
         )
+        if (onAsk != null && !value.selection.collapsed) {
+            androidx.compose.material3.Surface {
+                androidx.compose.material3.TextButton(onClick = {
+                    val selected = value.text.substring(value.selection.min, value.selection.max)
+                    if (selected.isNotBlank()) onAsk(selected)
+                }) { androidx.compose.material3.Text("问 AI") }
+            }
+        }
     }) { measurables, constraints ->
         val placeable = measurables[0].measure(Constraints())
+        val action = measurables.getOrNull(1)?.measure(Constraints(maxWidth = constraints.maxWidth))
         layout(constraints.maxWidth, constraints.maxHeight) {
             placeable.place(field.x.roundToInt(), field.y.roundToInt())
+            action?.let {
+                it.place(field.x.roundToInt().coerceIn(0, (constraints.maxWidth - it.width).coerceAtLeast(0)),
+                    (field.y.roundToInt() - it.height).coerceAtLeast(0))
+            }
         }
     }
 }

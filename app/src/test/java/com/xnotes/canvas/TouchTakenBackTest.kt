@@ -27,6 +27,13 @@ class TouchTakenBackTest {
     }
 
     @Test
+    fun onlyTheDrawingPointerCanEndTheStroke() {
+        assertTrue(InteractionController.drawingPointerLifted(7, 7))
+        assertFalse(InteractionController.drawingPointerLifted(7, 2))
+        assertFalse(InteractionController.drawingPointerLifted(-1, -1))
+    }
+
+    @Test
     fun restoringPutsBackAPinchsZoomScrollAndFit() {
         val st = state()
         st.zoom = st.fitWidthZoom()

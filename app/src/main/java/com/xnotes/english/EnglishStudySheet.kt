@@ -39,11 +39,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import com.xnotes.R
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -55,6 +62,13 @@ fun EnglishStudySheet(
     session: String = "general",
     inline: Boolean = false,
     generalNotes: Boolean = false,
+    imageFile: java.io.File? = null,
+    onReplaceImage: (() -> Unit)? = null,
+    searchDocument: (suspend (String) -> List<StudyExcerpt>)? = null,
+    onOpenExcerpt: ((StudyExcerpt) -> Unit)? = null,
+    vocabularySource: StudySource? = null,
+    librarySearch: Boolean = false,
+    sourceAnswerScope: String = session,
 ) {
     val context = LocalContext.current
     val preferences = remember(context) { EnglishAiPreferences(context) }
@@ -62,38 +76,84 @@ fun EnglishStudySheet(
     val scope = rememberCoroutineScope()
     var settings by remember { mutableStateOf(preferences.read()) }
     val library = remember(context) { EnglishLibrary(context) }
-    var turns by remember(session) { mutableStateOf(library.turns(session)) }
+    var topic by remember(session) { mutableStateOf(library.activeTopic(session)) }
+    var turns by remember(session) { mutableStateOf(library.turns(topic)) }
     var question by remember(session) { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var settingsOpen by remember { mutableStateOf(false) }
+    var preferenceOpen by remember { mutableStateOf(false) }
+    var dictionaryOpen by remember(session) { mutableStateOf(false) }
+    var sourcesOpen by remember(session) { mutableStateOf(false) }
+    var reviewOpen by remember(session) { mutableStateOf(false) }
+    val visionPreferences = remember(context) { EnglishAiPreferences(context, vision = true) }
+    var visionSettings by remember { mutableStateOf(visionPreferences.read()) }
+    var visionSettingsOpen by remember { mutableStateOf(false) }
+    var image by remember(imageFile) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var ocrText by remember(imageFile) { mutableStateOf("") }
+    var useVision by remember(imageFile) { mutableStateOf(false) }
+    var removed by remember(imageFile) { mutableStateOf(false) }
+    var expanded by remember(passageText) { mutableStateOf(false) }
+    val showDictionary = imageFile == null && (!generalNotes || searchDocument != null)
+    var goal by remember(session) { mutableStateOf(library.goal(topic)) }
+    var recognizing by remember(imageFile) { mutableStateOf(false) }
+    var retry by remember(session) { mutableStateOf<Pair<String, String>?>(null) }
+
+    LaunchedEffect(imageFile) {
+        val file = imageFile ?: return@LaunchedEffect
+        recognizing = true
+        try {
+            val bitmap = withContext(Dispatchers.IO) { readStudyImage(file) }
+            image = bitmap
+            ocrText = recognizeStudyImage(bitmap)
+            if (ocrText.isBlank()) message = "未识别到文字，可手动输入或切换视觉模型。"
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            message = failure.message ?: "截图识别失败"
+        } finally {
+            recognizing = false
+        }
+    }
 
     fun ask(kind: String, text: String = "") {
         if (busy) return
-        if (passageText.length > EnglishPassageLimit) {
+        val hasImage = imageFile != null && !removed
+        val attachment = if (hasImage && useVision) image else null
+        if (hasImage && (if (useVision) attachment == null else ocrText.isBlank())) {
+            message = "请确认截图或输入题目文字。"
+            return
+        }
+        val material = if (hasImage) EnglishPassage(if (useVision) "" else ocrText) else passage
+        if (material.selection.length > EnglishPassageLimit) {
             message = "选文超过 ${EnglishPassageLimit} 个字符，请缩短选区后再查询。"
             return
         }
-        val prompt = EnglishQuestion(kind, text.trim())
+        val prompt = EnglishQuestion(if (hasImage && kind == "自由提问") "题目追问" else kind, text.trim())
         val previous = turns
         busy = true
         message = ""
+        retry = null
         scope.launch {
             try {
                 val answer = assistant.answer(
-                    settings,
-                    passage,
+                    if (attachment != null) visionSettings else settings,
+                    material,
                     prompt,
                     previous,
                     generalNotes,
+                    goal,
+                    attachment?.let { withContext(Dispatchers.IO) { studyImageData(it) } },
+                    learningPreference = if (hasImage) "" else library.learningPreference(),
                 )
-                turns = (previous + EnglishAiTurn(prompt, answer)).takeLast(6)
-                library.saveTurns(session, turns)
+                turns = (previous + EnglishAiTurn(prompt, answer)).takeLast(STUDY_STORED_TURNS)
+                library.saveTurns(topic, turns)
                 if (kind == "自由提问" && question.trim() == prompt.text) question = ""
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 message = error.message ?: "AI 请求失败"
+                retry = kind to text
             } finally {
                 busy = false
             }
@@ -117,13 +177,55 @@ fun EnglishStudySheet(
                 }
                 TextButton(enabled = turns.isNotEmpty() && !busy, onClick = {
                     turns = emptyList()
-                    library.saveTurns(session, turns)
+                    library.saveTurns(topic, turns)
+                    goal = ""
+                    library.saveGoal(topic, goal)
                 }) { Text("清空") }
                 if (inline) TextButton(onClick = onDismiss) { Text("关闭") }
                 IconButton(onClick = { settingsOpen = true }) {
                     Icon(Icons.Default.Settings, contentDescription = "AI 设置")
                 }
             }
+            if (imageFile != null) {
+                if (!removed) {
+                    image?.let { Image(it.asImageBitmap(), "题目截图预览", Modifier.fillMaxWidth().height(96.dp)) }
+                    Row {
+                        TextButton(enabled = !busy, onClick = { useVision = !useVision }) {
+                            Text(if (useVision) "改用文字" else "改用视觉")
+                        }
+                        TextButton(enabled = !busy, onClick = { visionSettingsOpen = true }) { Text("视觉设置") }
+                        TextButton(enabled = !busy, onClick = { removed = true; ocrText = "" }) { Text("移除") }
+                    }
+                    if (!useVision) OutlinedTextField(ocrText, { ocrText = it }, maxLines = 3,
+                        label = { Text(if (recognizing) "正在识别…" else "确认题目文字") }, modifier = Modifier.fillMaxWidth())
+                }
+                Row {
+                    TextButton(enabled = !busy && !removed, onClick = { ask("先给提示", question) }) { Text("给我提示") }
+                    TextButton(enabled = !busy && !removed && turns.isNotEmpty(), onClick = { ask("分步解法", question) }) {
+                        Text("看分步解法")
+                    }
+                    onReplaceImage?.let { TextButton(enabled = !busy, onClick = it) { Text("重新框选") } }
+                }
+            }
+            if (imageFile == null) onReplaceImage?.let { capture ->
+                TextButton(enabled = !busy, onClick = capture) { Text("框选问 AI") }
+            }
+            if (searchDocument != null && imageFile == null) {
+                TextButton(onClick = { sourcesOpen = true }) { Text(if (librarySearch) "问资料库" else "问本篇") }
+            }
+            if (imageFile != null || turns.isNotEmpty()) {
+                OutlinedTextField(goal, {
+                    goal = it.take(500)
+                    library.saveGoal(topic, goal)
+                }, label = { Text("学习目标") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            }
+            if (imageFile == null && turns.isNotEmpty()) TextButton(enabled = !busy, onClick = {
+                topic = library.newTopic(session)
+                turns = emptyList()
+                goal = ""
+                question = ""
+                message = ""
+            }) { Text("新建题目") }
             if (passageText.isNotBlank()) Surface(
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -132,15 +234,25 @@ fun EnglishStudySheet(
                     Text(
                         passageText,
                         Modifier.fillMaxWidth().padding(14.dp),
-                        maxLines = 5,
+                        maxLines = if (expanded) 14 else 3,
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
             }
-            if (passageText.isNotBlank()) Row(
+            if (passageText.isNotBlank()) TextButton(onClick = { expanded = !expanded }) {
+                Text(if (expanded) "收起原文" else "展开原文")
+            }
+            if (passageText.isNotBlank() || showDictionary) androidx.compose.foundation.layout.FlowRow(
                 Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedButton(onClick = { ask(if (generalNotes) "总结笔记选文" else "自动讲解") }, enabled = !busy) {
+                if (showDictionary) {
+                    OutlinedButton(onClick = { dictionaryOpen = true }) {
+                        Text(stringResource(R.string.study_dictionary))
+                    }
+                    TextButton(onClick = { reviewOpen = true }) { Text("复习词汇") }
+                    if (!generalNotes) TextButton(onClick = { preferenceOpen = true }) { Text("学习偏好") }
+                }
+                if (passageText.isNotBlank()) OutlinedButton(onClick = { ask(if (generalNotes) "总结笔记选文" else "自动讲解") }, enabled = !busy) {
                     Text(if (generalNotes) "总结选文" else "AI 讲解")
                 }
             }
@@ -158,7 +270,7 @@ fun EnglishStudySheet(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(turn.question.label, style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold)
-                        TextButton(onClick = { onSaveAnswer(passageText, "## ${turn.question.label}\n\n${turn.answer.plainText}") }) {
+                        TextButton(onClick = { onSaveAnswer(ocrText.ifBlank { passageText }, "## ${turn.question.label}\n\n${turn.answer.plainText}") }) {
                             Text("保存到笔记")
                         }
                         EnglishAnswer(turn.answer)
@@ -174,6 +286,9 @@ fun EnglishStudySheet(
             }
             if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall)
+            retry?.let { (kind, text) ->
+                TextButton(enabled = !busy, onClick = { ask(kind, text) }) { Text("重试") }
+            }
             OutlinedTextField(
                 value = question,
                 onValueChange = { if (it.length <= AI_QUESTION_LIMIT) question = it },
@@ -195,6 +310,46 @@ fun EnglishStudySheet(
     }
     if (inline) content() else ModalBottomSheet(onDismissRequest = onDismiss) { content() }
 
+    if (sourcesOpen && searchDocument != null) androidx.compose.runtime.key(sourceAnswerScope) {
+        StudySourcesDialog(
+            settings, assistant, searchDocument,
+            onDismiss = { sourcesOpen = false },
+            onOpen = { excerpt -> sourcesOpen = false; onOpenExcerpt?.invoke(excerpt) },
+            librarySearch = librarySearch,
+            answerScope = sourceAnswerScope,
+        )
+    }
+
+    if (dictionaryOpen) EnglishDictionaryDialog(
+        initial = dictionaryStudyTerm(passage.selection).orEmpty(),
+        quote = passage.selection,
+        passage = passage,
+        source = vocabularySource,
+        onDismiss = { dictionaryOpen = false },
+        onSave = { entry, quote ->
+            onSaveAnswer(quote, entry.noteMarkdown())
+        },
+    )
+    if (reviewOpen) VocabularyReviewDialog { reviewOpen = false }
+    if (preferenceOpen) {
+        var value by remember { mutableStateOf(library.learningPreference()) }
+        AlertDialog(
+            onDismissRequest = { preferenceOpen = false },
+            title = { Text("学习偏好") },
+            text = {
+                OutlinedTextField(value, { value = it.take(500) }, Modifier.fillMaxWidth(),
+                    label = { Text("英语水平与讲解方式") }, maxLines = 5)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    library.saveLearningPreference(value)
+                    preferenceOpen = false
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { preferenceOpen = false }) { Text("取消") } },
+        )
+    }
+
     if (settingsOpen) EnglishAiSettingsDialog(
         initial = settings,
         preferences = preferences,
@@ -202,12 +357,18 @@ fun EnglishStudySheet(
         close = { settingsOpen = false },
         onSaved = { settings = it; settingsOpen = false },
     )
+    if (visionSettingsOpen) EnglishAiSettingsDialog(
+        initial = visionSettings, preferences = visionPreferences, assistant = assistant,
+        close = { visionSettingsOpen = false },
+        onSaved = { visionSettings = it; visionSettingsOpen = false },
+        vision = true,
+    )
 }
 
 private const val EnglishPassageLimit = 16_000
 
 @Composable
-private fun EnglishAnswer(answer: EnglishAiAnswer) {
+internal fun EnglishAnswer(answer: EnglishAiAnswer) {
     SelectionContainer {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (answer.sections.isEmpty()) Text(answer.fallback, style = MaterialTheme.typography.bodyMedium)
@@ -232,6 +393,7 @@ private fun EnglishAiSettingsDialog(
     assistant: EnglishStudyAi,
     close: () -> Unit,
     onSaved: (EnglishAiSettings) -> Unit,
+    vision: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     var url by remember(initial) { mutableStateOf(initial.url) }
@@ -243,7 +405,7 @@ private fun EnglishAiSettingsDialog(
 
     AlertDialog(
         onDismissRequest = close,
-        title = { Text("AI 设置") },
+        title = { Text(if (vision) "视觉模型设置" else "AI 设置") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("使用 OpenAI 兼容的 HTTPS Chat Completions 接口。", style = MaterialTheme.typography.bodySmall)
@@ -260,7 +422,7 @@ private fun EnglishAiSettingsDialog(
                     message = ""
                     scope.launch {
                         try {
-                            assistant.test(settings)
+                            assistant.test(settings, if (vision) visionTestImage() else null)
                             message = "连接成功"
                         } catch (error: Exception) {
                             message = error.message ?: "连接失败"

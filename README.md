@@ -62,10 +62,36 @@
 - **Local documents**: reading, annotation and file management work offline.
 
 The English study assistant sends requests to the HTTPS provider you configure. Requests include
-your question, selected text, limited nearby text and up to six recent turns from the same
-conversation. Documents and handwritten notes are not uploaded as files. Conversations are
+your question, selected text, limited nearby text, a compact excerpt of earlier context and up
+to twelve recent turns from the same conversation. A confirmed crop can be recognized on-device
+or sent to a separately configured vision provider. Conversations retain up to fifty turns and are
 stored on the device and can be cleared from the assistant. The provider key is encrypted using
 Android Keystore. Text-to-speech availability depends on the installed Android speech engine.
+
+Select a word or short phrase in a PDF, EPUB or TXT and tap **Look up** to open the
+offline dictionary. The English study assistant also has an **Offline dictionary**
+button. Import a UTF-8 CSV with a `word` column and at least one of
+`translation` or `definition`. The ECDICT CSV column format is supported, including
+optional `phonetic` and `pos` columns. A successful import replaces the previous
+imported dictionary. The app includes a small original English–Chinese starter
+dictionary, and imported entries take priority for the same headword. Lookups and
+saving definitions to notes work offline. Long definitions can be expanded, and
+common irregular forms link to the base entry when available. **Ask AI about this
+term** sends the term and any saved English learning preference to the configured
+provider when tapped. The **in context** action also sends nearby source text,
+up to 800 characters on each side of the selected text.
+
+**Ask this document** searches the current PDF text layer, paged note text, or EPUB/TXT text on-device.
+For a question in a different language from the source, enter optional keywords from the original text.
+Choose a result to return to its page or section. Sending the results to AI is a separate
+action that sends the question and up to four displayed excerpts to the configured provider.
+From the file browser, **Ask AI** → **问资料库** searches supported documents in the active
+library root and its subfolders. Results show the local path and page or chapter. The
+provider receives the question, excerpt text and citation numbers.
+
+Dictionary entries can be collected for offline spaced review. Cards can store a source
+selection and a personal note. English learning preferences can be edited in the assistant.
+When set, they accompany English text requests for explanation and follow-up.
 
 ## Install
 

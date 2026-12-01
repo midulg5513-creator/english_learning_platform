@@ -1,5 +1,7 @@
 package com.xnotes.ui
 
+import androidx.compose.material.icons.filled.AutoAwesome
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -94,6 +96,7 @@ fun Toolbar(
     onInsertAudio: () -> Unit = {},
     onRecordAudio: () -> Unit = {},
     onTakePhoto: () -> Unit = {},
+    onAskAi: (() -> Unit)? = null,
 ) {
     // The five stroke tools use the designed vector drawables (res/drawable/ic_stroke_*),
     // tinted at the call site like every other icon; the rest use the built-in line set.
@@ -130,6 +133,7 @@ fun Toolbar(
     ToolbarFrame(
         armed = editor.tool,
         trailing = {
+            onAskAi?.let { NoteAssistantButton(it) }
             onClosePane?.let {
                 ClosePaneButton(it)
                 BarEndGap()
@@ -270,7 +274,7 @@ private fun ToolButton(
             hint = if (armed && configurable) stringResource(R.string.tip_tap_for_settings) else null,
             shortcut = PAGED_TOOL_KEYS[tool],
         ) {
-            if (armed && configurable) {
+            if (armed && configurable && !(tool.isStroke && editor.wandEnabled)) {
                 setConfigForTool(tool)
             } else {
                 editor.selectTool(tool)
@@ -433,6 +437,21 @@ private const val GLIDE_MAX_MS = 300
  * bar's tools and its selection is the bar's gliding circle; otherwise [active] fades in a circle
  * of its own.
  */
+@Composable
+internal fun NoteAssistantButton(onClick: () -> Unit) {
+    val label = stringResource(R.string.note_ai_assistant)
+    val icon = androidx.compose.material.icons.Icons.Default.AutoAwesome
+    if (LocalBar.current.vertical) {
+        ToolbarIcon(icon, label, onClick = onClick)
+    } else {
+        androidx.compose.material3.TextButton(onClick = onClick) {
+            androidx.compose.material3.Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            androidx.compose.foundation.layout.Spacer(Modifier.width(6.dp))
+            androidx.compose.material3.Text(label, maxLines = 1)
+        }
+    }
+}
+
 @Composable
 internal fun ToolbarIcon(
     icon: ImageVector,

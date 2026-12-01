@@ -10,6 +10,7 @@ import java.security.MessageDigest
 data class StudyRange(val startPage: Int, val start: Int, val endPage: Int, val end: Int)
 data class StudyNote(val id: String, val uri: String, val range: StudyRange, val quote: String)
 data class StudySource(val uri: String, val range: StudyRange, val quote: String)
+internal data class SourceAnswer(val question: String, val keywords: String, val excerpts: List<StudyExcerpt>, val answer: String)
 
 internal class EnglishLibrary(context: Context) {
     private val prefs = context.getSharedPreferences("english-library", Context.MODE_PRIVATE)
@@ -62,12 +63,42 @@ internal class EnglishLibrary(context: Context) {
     }
 
     fun noteSession(uri: String?, quote: String): String =
-        if (quote.isBlank()) "general" else hash("note:${uri?.let(::material).orEmpty()}:$quote")
+        if (uri == null && quote.isBlank()) "general" else hash("note:${uri?.let(::material).orEmpty()}:$quote")
 
     private fun hash(value: String): String =
         MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
     fun position(material: String): Int = prefs.getInt("position:$material", 0)
+    fun materialUri(material: String): String? = prefs.getString("material:$material", null)
+
+    fun sourceAnswer(scope: String): SourceAnswer? = runCatching {
+        val data = JSONObject(prefs.getString("source-answer:$scope", null) ?: return null)
+        val sources = data.getJSONArray("excerpts")
+        SourceAnswer(data.getString("question"), data.optString("keywords"), List(sources.length()) { index ->
+            val item = sources.getJSONObject(index)
+            StudyExcerpt(item.getString("label"), item.getString("text"), range(item),
+                documentUri = item.optString("material").takeIf(String::isNotEmpty)?.let(::materialUri))
+        }, data.getString("answer"))
+    }.getOrNull()
+
+    fun saveSourceAnswer(scope: String, result: SourceAnswer?) {
+        val key = "source-answer:$scope"
+        val edit = prefs.edit()
+        if (result == null) {
+            edit.remove(key)
+        } else {
+            val excerpts = JSONArray(result.excerpts.map { excerpt ->
+                val range = excerpt.range
+                JSONObject().put("label", excerpt.label).put("text", excerpt.text)
+                    .put("page", range.startPage).put("start", range.start)
+                    .put("endPage", range.endPage).put("end", range.end)
+                    .put("material", excerpt.documentUri?.let(::material))
+            })
+            edit.putString(key, JSONObject().put("question", result.question).put("keywords", result.keywords)
+                .put("excerpts", excerpts).put("answer", result.answer).toString())
+        }
+        edit.apply()
+    }
     fun savePosition(material: String, offset: Int) {
         prefs.edit().putInt("position:$material", offset).apply()
     }
@@ -107,12 +138,29 @@ internal class EnglishLibrary(context: Context) {
     fun saveTurns(session: String, turns: List<EnglishAiTurn>) {
         val key = "conversation:$session"
         val edit = prefs.edit()
-        if (turns.isEmpty()) edit.remove(key) else edit.putString(key, JSONArray(turns.takeLast(6).map { turn ->
+        if (turns.isEmpty()) edit.remove(key) else edit.putString(key, JSONArray(turns.takeLast(STUDY_STORED_TURNS).map { turn ->
             JSONObject().put("kind", turn.question.kind).put("question", turn.question.text)
                 .put("fallback", turn.answer.fallback).put("sections", JSONArray(turn.answer.sections.map {
                     JSONObject().put("title", it.title).put("lines", JSONArray(it.lines))
                 }))
         }).toString())
+        edit.apply()
+    }
+
+    fun goal(session: String): String = prefs.getString("goal:$session", "").orEmpty()
+    fun learningPreference(): String = prefs.getString("learning-preference", "").orEmpty()
+    fun saveLearningPreference(value: String) {
+        val edit = prefs.edit()
+        if (value.isBlank()) edit.remove("learning-preference") else edit.putString("learning-preference", value.trim().take(500))
+        edit.apply()
+    }
+    fun activeTopic(session: String): String = prefs.getString("topic:$session", session) ?: session
+    fun newTopic(session: String): String = UUID.randomUUID().toString().also {
+        prefs.edit().putString("topic:$session", it).apply()
+    }
+    fun saveGoal(session: String, goal: String) {
+        val edit = prefs.edit()
+        if (goal.isBlank()) edit.remove("goal:$session") else edit.putString("goal:$session", goal)
         edit.apply()
     }
 

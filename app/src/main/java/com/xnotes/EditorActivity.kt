@@ -388,13 +388,33 @@ private fun EditorScreen(
     // (editor.noteOpen). Every launch starts on backstage.
     var backstageView by remember { mutableStateOf(com.xnotes.ui.BackstageView.HOME) }
     var englishStudyOpen by remember { mutableStateOf(false) }
+    var studyOpenedFromLibrary by remember { mutableStateOf(false) }
     var englishPassage by remember { mutableStateOf(EnglishPassage("")) }
     var generalNotes by remember { mutableStateOf(false) }
+    var studyImage by remember { mutableStateOf<java.io.File?>(null) }
+    var imageSession by remember { mutableStateOf<String?>(null) }
+    var replacingStudyImageFor by remember { mutableStateOf<Editor?>(null) }
+    androidx.compose.runtime.DisposableEffect(studyImage) {
+        val file = studyImage
+        onDispose { file?.delete() }
+    }
     var englishSource by remember { mutableStateOf<StudySource?>(null) }
+    var dictionarySource by remember { mutableStateOf<StudySource?>(null) }
     var englishNotes by remember { mutableStateOf(false) }
     var englishListening by remember { mutableStateOf(false) }
     val englishLibrary = remember(context) { EnglishLibrary(context) }
     val wideStudy = LocalConfiguration.current.screenWidthDp >= 840
+    val studyEditorOpen = editor.noteOpen || editor.secondary?.noteOpen == true
+    val studyVisible = englishStudyOpen && (studyOpenedFromLibrary != studyEditorOpen)
+    val showStudySidebar = studyVisible && studyEditorOpen && wideStudy
+    LaunchedEffect(studyEditorOpen) {
+        if (!studyVisible) {
+            englishStudyOpen = false
+            englishNotes = false
+            studyImage = null
+            replacingStudyImageFor = null
+        }
+    }
     var showShareChooser by remember { mutableStateOf(false) }
     var guardAction by remember { mutableStateOf<GuardRequest?>(null) }
     var pendingAfterSave by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -1128,7 +1148,8 @@ private fun EditorScreen(
                     if (!editor.isSameDocument(editor.currentUri.orEmpty(), uri)) openInto(editor, uri)
                     val range = request.getIntArrayExtra("studyRange")
                     if (range?.size == 4 && editor.currentUri?.let { editor.isSameDocument(it, uri) } == true) {
-                        editor.jumpToStudyRange(StudyRange(range[0], range[1], range[2], range[3]))
+                        editor.jumpToStudyRange(StudyRange(range[0], range[1], range[2], range[3]),
+                            request.getStringExtra("studyQuote"))
                     }
                 }
             }
@@ -1162,6 +1183,9 @@ private fun EditorScreen(
                 onImportPdf = { importPdfLauncher.launch(arrayOf("application/pdf")) },
                 onImportEnglish = { importEnglishLauncher.launch(arrayOf("application/epub+zip", "text/plain")) },
                 onEnglishAssistant = {
+                    studyOpenedFromLibrary = true
+                    studyImage = null
+                    imageSession = null
                     englishPassage = EnglishPassage("")
                     englishSource = null
                     generalNotes = true
@@ -1297,29 +1321,68 @@ private fun EditorScreen(
                     insertPdfLauncher.launch(arrayOf("application/pdf"))
                 },
             )
-            Column(Modifier.fillMaxSize()) {
+            if (studyEditorOpen) Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
             val active = editor.active
             val pdfUri = active.currentUri?.takeIf { active.hasPdf }
             if (pdfUri != null) androidx.compose.material3.TextButton(onClick = {
                 englishNotes = !englishNotes
                 englishStudyOpen = false
+                studyImage = null
             }) { androidx.compose.material3.Text("本篇笔记") }
             Row(Modifier.weight(1f).fillMaxWidth()) {
             Box(Modifier.weight(1f).fillMaxHeight()) {
-            SplitHost(editor, actions, onAskNote = { text ->
+            SplitHost(editor, actions, onAskImage = { file ->
+                val copy = runCatching {
+                    java.io.File.createTempFile("study-image-", ".png", context.cacheDir).also { target ->
+                        try { file.copyTo(target, overwrite = true) } catch (failure: Exception) {
+                            target.delete()
+                            throw failure
+                        }
+                    }
+                }.getOrNull()
+                file.delete()
+                if (copy == null) {
+                    active.say("无法读取框选截图，请重新框选。")
+                } else {
+                    studyImage = copy
+                    if (replacingStudyImageFor !== active || imageSession == null) {
+                        val source = if (active.canvasOpen) active.infinite.document.path else active.currentUri
+                        imageSession = englishLibrary.noteSession(source, com.xnotes.english.studyImageFingerprint(copy))
+                    }
+                    replacingStudyImageFor = null
+                    englishSource = null
+                    englishPassage = EnglishPassage("")
+                    generalNotes = true
+                    englishNotes = false
+                    studyOpenedFromLibrary = false
+                    englishStudyOpen = true
+                }
+            }, onAskNote = { text ->
+                replacingStudyImageFor = null
+                studyImage = null
+                imageSession = null
                 englishSource = null
                 englishPassage = EnglishPassage(text)
                 generalNotes = true
                 englishNotes = false
+                studyOpenedFromLibrary = false
                 englishStudyOpen = true
             }) { source, passage, action ->
+                replacingStudyImageFor = null
+                studyImage = null
+                imageSession = null
                 generalNotes = action == "ask"
                 englishSource = source
                 englishPassage = passage
                 when (action) {
+                    "dictionary" -> dictionarySource = source
                     "note" -> openEnglishNote(context, displayNameOf(resolver, Uri.parse(source.uri)) ?: "PDF", passage.selection, "", linkedSource = source)
                     "listen" -> englishListening = true
-                    else -> { englishNotes = false; englishStudyOpen = true }
+                    else -> {
+                        englishNotes = false
+                        studyOpenedFromLibrary = false
+                        englishStudyOpen = true
+                    }
                 }
             }
             }
@@ -1328,14 +1391,31 @@ private fun EditorScreen(
                     com.xnotes.english.openStudyDocument(context, it.uri)
                 }
             }
-            if (wideStudy && pdfUri != null && englishStudyOpen) Column(Modifier.width(360.dp)) {
+            if (showStudySidebar) androidx.compose.material3.Surface(
+                Modifier.width(360.dp).fillMaxHeight(),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+            ) {
                 EnglishStudySheet(
-                    englishPassage.selection, { englishStudyOpen = false }, { quote, answer ->
-                        openEnglishNote(context, active.title, quote, answer, linkedSource = englishSource)
+                    englishPassage.selection, { englishStudyOpen = false; studyImage = null }, { quote, answer ->
+                        openEnglishNote(context, active.title, quote, answer, linkedSource = englishSource.takeIf { quote.isNotBlank() })
                         englishStudyOpen = false
-                    }, englishPassage, englishSource?.let { englishLibrary.session(it, generalNotes) }
+                        studyImage = null
+                    }, englishPassage, imageSession ?: englishSource?.let { englishLibrary.session(it, generalNotes) }
                         ?: englishLibrary.noteSession(active.currentUri, englishPassage.selection),
-                    inline = true, generalNotes = generalNotes,
+                    inline = true, generalNotes = generalNotes, imageFile = studyImage,
+                    searchDocument = if (!active.canvasOpen) active::searchStudyDocument else null,
+                    sourceAnswerScope = "document:${active.currentUri?.let(englishLibrary::material).orEmpty()}",
+                    vocabularySource = englishSource,
+                    onOpenExcerpt = { excerpt ->
+                        englishStudyOpen = false
+                        scope.launch { active.openStudyExcerpt(excerpt) }
+                    },
+                    onReplaceImage = {
+                        replacingStudyImageFor = active.takeIf { studyImage != null }
+                        englishStudyOpen = false
+                        studyImage = null
+                        active.armStudyCapture()
+                    },
                 )
             }
             }
@@ -1488,20 +1568,63 @@ private fun EditorScreen(
     }
     if (showSaving && saving) SavingDialog()
 
-    if (englishStudyOpen && !(wideStudy && editor.active.noteOpen && editor.active.hasPdf)) EnglishStudySheet(
+    BackHandler(enabled = showStudySidebar) {
+        englishStudyOpen = false
+        studyImage = null
+    }
+    if (studyVisible && !showStudySidebar) EnglishStudySheet(
         passageText = englishPassage.selection,
         passage = englishPassage,
-        session = englishSource?.let { englishLibrary.session(it, generalNotes) }
-            ?: englishLibrary.noteSession(editor.active.currentUri.takeIf { englishPassage.selection.isNotBlank() }, englishPassage.selection),
+        session = imageSession ?: englishSource?.let { englishLibrary.session(it, generalNotes) }
+            ?: englishLibrary.noteSession(editor.active.currentUri.takeIf { studyEditorOpen }, englishPassage.selection),
         generalNotes = generalNotes,
-        onDismiss = { englishStudyOpen = false },
+        imageFile = studyImage,
+        searchDocument = if (studyEditorOpen && !editor.active.canvasOpen) editor.active::searchStudyDocument
+            else if (studyOpenedFromLibrary) editor.browseRoot?.let { root ->
+                { question -> editor.searchStudyLibrary(root, question) }
+            } else null,
+        librarySearch = studyOpenedFromLibrary,
+        sourceAnswerScope = if (studyOpenedFromLibrary) "library:${editor.browseRoot.orEmpty()}"
+            else "document:${editor.active.currentUri?.let(englishLibrary::material).orEmpty()}",
+        vocabularySource = englishSource,
+        onOpenExcerpt = { excerpt ->
+            englishStudyOpen = false
+            val uri = excerpt.documentUri
+            if (uri != null) com.xnotes.english.openStudyDocument(context, uri, excerpt.range, excerpt.text)
+            else {
+                val active = editor.active
+                scope.launch { active.openStudyExcerpt(excerpt) }
+            }
+        },
+        onReplaceImage = if (studyEditorOpen) ({
+            replacingStudyImageFor = editor.active.takeIf { studyImage != null }
+            englishStudyOpen = false
+            studyImage = null
+            editor.active.armStudyCapture()
+        }) else null,
+        onDismiss = { englishStudyOpen = false; studyImage = null },
         onSaveAnswer = { passage, answer ->
             runCatching {
-                openEnglishNote(context, if (generalNotes) "笔记助手" else "English study", passage, answer, linkedSource = englishSource)
+                openEnglishNote(context, if (generalNotes) "笔记助手" else "English study", passage, answer,
+                    linkedSource = englishSource.takeIf { passage.isNotBlank() })
                 englishStudyOpen = false
+                studyImage = null
             }.onFailure { editor.message = it.message ?: "无法保存英语笔记" }
         },
     )
+    dictionarySource?.let { selected ->
+        com.xnotes.english.EnglishDictionaryDialog(
+            com.xnotes.english.dictionaryStudyTerm(selected.quote).orEmpty(), selected.quote, selected,
+            onDismiss = { dictionarySource = null },
+            passage = englishPassage,
+            onSave = { entry, quote ->
+                runCatching {
+                    openEnglishNote(context, displayNameOf(resolver, Uri.parse(selected.uri)) ?: "PDF", quote,
+                        entry.noteMarkdown(), linkedSource = selected.takeIf { quote.isNotBlank() })
+                }.onFailure { editor.say("无法保存学习笔记。") }
+            },
+        )
+    }
     if (englishListening) com.xnotes.english.EnglishListeningDialog(englishPassage.selection) { englishListening = false }
 }
 
@@ -1643,7 +1766,7 @@ private val SwallowTouches = Modifier.pointerInput(Unit) {
  * when the split opens, closes or the device turns.
  */
 @Composable
-private fun SplitHost(editor: Editor, actions: PaneActions, onAskNote: (String) -> Unit, onEnglishStudy: (StudySource, EnglishPassage, String) -> Unit) {
+private fun SplitHost(editor: Editor, actions: PaneActions, onAskImage: (java.io.File) -> Unit, onAskNote: (String) -> Unit, onEnglishStudy: (StudySource, EnglishPassage, String) -> Unit) {
     val second = editor.secondary
     val split = editor.noteOpen && second?.noteOpen == true
     // A pane that closed on its own leaves the other one full-screen; once neither is open the
@@ -1685,6 +1808,7 @@ private fun SplitHost(editor: Editor, actions: PaneActions, onAskNote: (String) 
                 actions = actions,
                 onEnglishStudy = onEnglishStudy,
                 onAskNote = onAskNote,
+                onAskImage = onAskImage,
                 closable = split,
                 modifier = paneSize(firstExtent),
             )
@@ -1696,6 +1820,7 @@ private fun SplitHost(editor: Editor, actions: PaneActions, onAskNote: (String) 
                 actions = actions,
                 onEnglishStudy = onEnglishStudy,
                 onAskNote = onAskNote,
+                onAskImage = onAskImage,
                 closable = split,
                 modifier = paneOffset(if (split) firstExtent else 0.dp).then(paneSize(secondExtent)),
             )
@@ -1729,6 +1854,7 @@ private fun EditorPane(
     actions: PaneActions,
     onEnglishStudy: (StudySource, EnglishPassage, String) -> Unit,
     onAskNote: (String) -> Unit,
+    onAskImage: (java.io.File) -> Unit,
     closable: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -1786,6 +1912,7 @@ private fun EditorPane(
                         onInsertAudio = { actions.onInsertAudio(editor) },
                         onRecordAudio = { actions.onRecordAudio(editor) },
                         onTakePhoto = { actions.onTakePhoto(editor) },
+                        onAskAi = { onAskNote("") },
                     )
                 }
                 ToolbarAround(bar, onCover = canvas::setToolbarCover, onPlace = app::placeToolbar) { floatingBar ->
@@ -1796,7 +1923,7 @@ private fun EditorPane(
                             update = { canvas.view.publish() },
                         )
                         canvas.editingField?.let { field ->
-                            com.xnotes.ui.TextEditorOverlay(canvas, field)
+                            com.xnotes.ui.TextEditorOverlay(canvas, field, onAskNote)
                         }
                         floatingBar()
                         com.xnotes.ui.SelectionMenu(
@@ -1804,6 +1931,7 @@ private fun EditorPane(
                             onSaveAudio = { actions.onSaveAudio(editor, it) },
                             onShareAudio = { actions.onShareAudio(editor, it) },
                             onShareImage = actions.onShareImage,
+                            onAskImage = onAskImage,
                         )
                         com.xnotes.ui.CropOverlay(canvas)
                         com.xnotes.ui.TextStyleBar(canvas)
@@ -1825,6 +1953,15 @@ private fun EditorPane(
                         onInsertAudio = { actions.onInsertAudio(editor) },
                         onRecordAudio = { actions.onRecordAudio(editor) },
                         onTakePhoto = { actions.onTakePhoto(editor) },
+                        onAskAi = {
+                            val noteText = editor.flowStudyText()
+                            if (noteText.isNotBlank() || editor.pdfText.selection?.isEmpty != false) {
+                                onAskNote(noteText)
+                            } else {
+                                editor.dismissPdfTextMenu()
+                                editor.readStudySelection("ai", onEnglishStudy)
+                            }
+                        },
                     ) }
                 }
                 // The format bar runs along the bottom of the resized column, so right over the soft keyboard.
@@ -1861,7 +1998,7 @@ private fun EditorPane(
                                 update = { editor.view.requestRender() }, // repaint on (re)attach so a push never flashes blank
                             )
                             editor.editingField?.let { field ->
-                                com.xnotes.ui.TextEditorOverlay(editor, field)
+                                com.xnotes.ui.TextEditorOverlay(editor, field, onAskNote)
                             }
                             floatingBar()
                             com.xnotes.ui.SelectionMenu(
@@ -1869,9 +2006,10 @@ private fun EditorPane(
                                 onSaveAudio = { actions.onSaveAudio(editor, it) },
                                 onShareAudio = { actions.onShareAudio(editor, it) },
                                 onShareImage = actions.onShareImage,
+                                onAskImage = onAskImage,
                             )
                             com.xnotes.ui.CropOverlay(editor)
-                            com.xnotes.ui.ScreenshotMenu(editor, onShare = actions.onShareImage)
+                            com.xnotes.ui.ScreenshotMenu(editor, onShare = actions.onShareImage, onAskImage = onAskImage)
                             com.xnotes.ui.TextStyleBar(editor)
                             com.xnotes.ui.LongPressMenu(editor, onInsertImageAt = { c -> actions.onInsertImage(editor, c) })
                             com.xnotes.ui.FlowEditMenu(editor, onAskNote)

@@ -63,8 +63,9 @@ class SearchTints(
     }
 
     fun draw(r: Renderer) {
-        val res = results ?: return
-        if (res.count == 0) return
+        val res = results
+        val active = current
+        if ((res == null || res.count == 0) && active == null) return
         val f = frame()
         if (f !== boxFrame) {
             boxes.clear()
@@ -73,10 +74,10 @@ class SearchTints(
         val visible = state.visiblePageRange() ?: return
         val accent = state.palette.accent
         val faint = accent.withAlpha(FAINT_ALPHA)
-        for (page in visible) {
-            for (hit in res.hitsOn(page)) if (hit !== current) paint(r, hit, faint, null)
+        if (res != null) for (page in visible) {
+            for (hit in res.hitsOn(page)) if (hit !== active) paint(r, hit, faint, null)
         }
-        current?.let { paint(r, it, accent.withAlpha(CURRENT_ALPHA), Pen(accent, state.devicePxPerDp)) }
+        active?.let { paint(r, it, accent.withAlpha(CURRENT_ALPHA), Pen(accent, state.devicePxPerDp)) }
     }
 
     /**

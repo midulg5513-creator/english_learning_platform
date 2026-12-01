@@ -5,6 +5,135 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EnglishStudyTest {
+    @Test fun movedCitationRequiresAnExactAndUnambiguousMatch() {
+        assertEquals(8, relocateStudyQuote("Preface\nA garden.", "A garden.", 0))
+        assertEquals(11, relocateStudyQuote("A garden.  A garden.", "A garden.", 11))
+        assertEquals(null, relocateStudyQuote("A garden.  A garden.", "A garden.", 1))
+        assertEquals(null, relocateStudyQuote("A forest.", "A garden.", 0))
+    }
+
+    @Test fun vocabularyCardUsesTheSourceSentence() {
+        val passage = EnglishPassage("garden", "Spring arrived. They planted a ", " near the house. It grew.")
+        assertEquals("They planted a garden near the house.", vocabularyExample(passage))
+        assertEquals("", vocabularyExample(EnglishPassage("garden")))
+    }
+
+    @Test fun bookIndexRevisionReflectsSourceTextAndChapterBoundaries() {
+        val original = EnglishDocument("Book", listOf(EnglishSection("Chapter", "Garden")))
+        val renamed = original.copy(title = "Renamed")
+        val edited = original.copy(sections = listOf(EnglishSection("Chapter", "Forest")))
+        val resegmented = original.copy(sections = listOf(EnglishSection("", "Chapter\n\nGarden")))
+        val revision = studyBookRevision(original)
+        assertEquals(revision, studyBookRevision(renamed))
+        assertEquals(original.text, resegmented.text)
+        assertTrue(revision != studyBookRevision(edited))
+        assertTrue(revision != studyBookRevision(resegmented))
+    }
+
+    @Test fun longSelectionPrioritizesCurrentQuestionAndNewestConversationTurn() {
+        val selection = "x".repeat(16_000)
+        val question = "q".repeat(AI_QUESTION_LIMIT)
+        val turns = List(50) { index ->
+            EnglishAiTurn(EnglishQuestion("追问", "Q$index " + "a".repeat(400)), EnglishAiAnswer(emptyList(), "b".repeat(700)))
+        }
+        val body = studyPrompt(EnglishPassage(selection, "x".repeat(800), "x".repeat(800)),
+            EnglishQuestion("追问", question), turns, "g".repeat(500), "p".repeat(500))
+        val history = body.getJSONArray("history")
+        assertEquals(selection, body.getString("selection"))
+        assertEquals(question, body.getString("follow_up"))
+        assertTrue(history.length() in 1..11)
+        assertTrue(history.getJSONObject(history.length() - 1).getString("question").startsWith("Q49 "))
+    }
+
+    @Test fun documentQuestionSendsOnlyBoundedExcerptsWithCitationIds() {
+        val excerpts = List(5) {
+            StudyExcerpt("Private label", "Excerpt $it", StudyRange(7, 0, 7, 10), documentUri = "content://local/file/$it")
+        }
+        val body = studySourcesPrompt("Where is it?", excerpts)
+        assertEquals(setOf("question", "sources"), body.keys().asSequence().toSet())
+        val sources = body.getJSONArray("sources")
+        assertEquals(4, sources.length())
+        assertEquals(4, sources.getJSONObject(3).getInt("id"))
+        assertEquals("Excerpt 3", sources.getJSONObject(3).getString("text"))
+        for (index in 0 until sources.length()) {
+            assertEquals(setOf("id", "text"), sources.getJSONObject(index).keys().asSequence().toSet())
+        }
+    }
+
+    @Test fun vocabularyReviewSchedulesRememberedAndForgottenCards() {
+        assertEquals(1 to 86_400_000L, vocabularySchedule(0, true, 0))
+        assertEquals(4 to 30 * 86_400_000L, vocabularySchedule(4, true, 0))
+        assertEquals(0 to 600_000L, vocabularySchedule(4, false, 0))
+    }
+
+    @Test fun learningPreferenceIsOptionalAndBounded() {
+        val passage = EnglishPassage("Garden")
+        val question = EnglishQuestion("自动讲解")
+        assertTrue(!studyPrompt(passage, question, emptyList(), "").has("learning_preference"))
+        assertEquals(500, studyPrompt(passage, question, emptyList(), "", "a".repeat(501))
+            .getString("learning_preference").length)
+    }
+
+    @Test fun retrievalBuildsLiteralTermsAndPreservesLocation() {
+        assertEquals("\"garden\" OR \"flowers\"", studySearchExpression("Where are the garden flowers?"))
+        val source = "\n\n  " + "Content about a garden. ".repeat(110)
+        val chunks = studyChunks(source, "Section 2", 1, { 200 + it }, { 200 + it }).toList()
+        assertTrue(chunks.size > 1)
+        chunks.forEach {
+            assertEquals(1, it.range.startPage)
+            assertEquals(source.substring(it.range.start - 200, it.range.end - 200), it.text)
+            assertEquals(it.text.trim(), it.text)
+        }
+    }
+
+    @Test fun selectionExpandsToSentenceOrParagraph() {
+        val text = "First sentence. Second sentence.\r\n\r\nNext paragraph."
+        val at = text.indexOf("Second")
+        assertEquals("Second sentence.", text.substring(expandStudyText(text, at, at + 6, false)))
+        assertEquals("First sentence. Second sentence.", text.substring(expandStudyText(text, at, at + 6, true)))
+    }
+
+    @Test fun vocabularyExampleJoinsPdfLineWrappedSentences() {
+        val passage = EnglishPassage(
+            selection = "research",
+            before = "The company invests heavily in ",
+            after = " and development, and it purchases\nits own premium vehicles.\nA second sentence.",
+            hasPdfLineWraps = true,
+        )
+        assertEquals(
+            "The company invests heavily in research and development, and it purchases its own premium vehicles.",
+            vocabularyExample(passage),
+        )
+    }
+
+    @Test fun vocabularyExamplePreservesParagraphBoundariesAndHyphenation() {
+        val passage = EnglishPassage(
+            selection = "research",
+            before = "The com\u00ad\npany invests in long-\nterm ",
+            after = " today.\n\nA second paragraph.",
+            hasPdfLineWraps = true,
+        )
+        assertEquals("The company invests in long-term research today.", vocabularyExample(passage))
+    }
+
+    @Test fun requestKeepsRecentTurnsAndOlderContext() {
+        val turns = List(15) { EnglishAiTurn(EnglishQuestion("追问", "Q$it"), EnglishAiAnswer(listOf(EnglishAiSection("AI 回答", listOf("A$it"))))) }
+        val body = studyPrompt(EnglishPassage("题目"), EnglishQuestion("先给提示", "怎么开始"), turns, "练习")
+        assertEquals(12, body.getJSONArray("history").length())
+        assertEquals("Q3", body.getJSONArray("history").getJSONObject(0).getString("question"))
+        assertTrue(body.getString("summary").contains("Q0"))
+        assertTrue(body.getString("summary").contains("A0"))
+        assertEquals("题目", body.getString("selection"))
+        assertEquals("练习", body.getString("goal"))
+    }
+
+    @Test fun visionDoesNotAttachImageToTextRequests() {
+        assertEquals("question", studyUserContent("question", null))
+        val image = "data:image/jpeg;base64,AA=="
+        val content = studyUserContent("question", image) as org.json.JSONArray
+        assertEquals(image, content.getJSONObject(1).getJSONObject("image_url").getString("url"))
+    }
+
     @Test fun longSectionsKeepStableOffsetsAndBoundedParts() {
         val first = ("A paragraph with ordinary words.\n\n").repeat(1700)
         val book = EnglishDocument("Book", listOf(EnglishSection("First", first), EnglishSection("Next", "Last.")))

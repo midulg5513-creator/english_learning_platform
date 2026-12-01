@@ -191,6 +191,7 @@ fun SelectionMenu(
     onSaveAudio: ((com.xnotes.core.model.AudioItem) -> Unit)? = null,
     onShareAudio: ((com.xnotes.core.model.AudioItem) -> Unit)? = null,
     onShareImage: ((java.io.File) -> Unit)? = null,
+    onAskImage: ((java.io.File) -> Unit)? = null,
 ) {
     val rect = host.selectionMenuRect ?: return
     val palette = LocalPalette.current
@@ -300,6 +301,9 @@ fun SelectionMenu(
                     MenuItem(stringResource(R.string.lock), XnotesIcons.lock) { overflowOpen = false; host.lockSelection() }
                     MenuDivider()
                     MenuItem(stringResource(R.string.copy_as_image), XnotesIcons.image) { overflowOpen = false; host.copySelectionAsImage() }
+                    onAskImage?.let { ask ->
+                        MenuItem("框选问 AI", onClick = { overflowOpen = false; host.selectionImageForShare()?.let(ask) })
+                    }
                     onShareImage?.let { share ->
                         MenuItem(stringResource(R.string.share_as_image), XnotesIcons.share) { overflowOpen = false; host.selectionImageForShare()?.let(share) }
                     }
@@ -513,7 +517,7 @@ private fun MatchDot(outline: Rgba, selected: Boolean, onClick: () -> Unit) {
  * "Copy as image" button that renders the region and puts it on the system clipboard.
  */
 @Composable
-fun ScreenshotMenu(editor: Editor, onShare: (java.io.File) -> Unit) {
+fun ScreenshotMenu(editor: Editor, onShare: (java.io.File) -> Unit, onAskImage: (java.io.File) -> Unit) {
     val rect = editor.screenshotMenu ?: return
     val palette = LocalPalette.current
     val density = LocalDensity.current
@@ -554,6 +558,7 @@ fun ScreenshotMenu(editor: Editor, onShare: (java.io.File) -> Unit) {
         }
         Box(Modifier.width(1.dp).height(24.dp).background(palette.border.toComposeColor()))
         ActionIcon(XnotesIcons.share, stringResource(R.string.share)) { editor.screenshotImageForShare()?.let(onShare) }
+        androidx.compose.material3.TextButton(onClick = { editor.screenshotImageForShare()?.let(onAskImage) }) { Text("问 AI") }
     }
 }
 
@@ -664,11 +669,11 @@ fun FlowEditMenu(editor: Editor, onAsk: (String) -> Unit) {
             ActionIcon(XnotesIcons.copy, stringResource(R.string.copy), enabled = hasSelection, shortcut = Keys.COPY) {
                 editor.flowCopy(); editor.dismissFlowContextMenu()
             }
-            if (hasSelection) ActionIcon(XnotesIcons.bookOpen, "问 AI") {
+            if (hasSelection) androidx.compose.material3.TextButton(onClick = {
                 val text = editor.flowStudyText()
                 editor.dismissFlowContextMenu()
                 if (text.isNotBlank()) onAsk(text)
-            }
+            }) { Text("问 AI") }
             Box {
                 ActionIcon(XnotesIcons.paste, stringResource(R.string.paste), enabled = hasClip) { pasteOpen = true }
                 DropdownMenu(
@@ -710,13 +715,15 @@ fun PdfSelectionMenu(editor: Editor, onEnglishStudy: (com.xnotes.english.StudySo
     val marks = if (editor.readOnly) emptyList() else PDF_MARKS
 
     val barHeightPx = with(density) { 48.dp.toPx() }
-    val barWidthPx = with(density) { ((2 + marks.size) * 46 + 8).dp.toPx() }
+    val barWidthPx = with(density) { (140 + (1 + marks.size) * 46 + 8).dp.toPx() }
     val gap = with(density) { 10.dp.toPx() }
     val margin = with(density) { 8.dp.toPx() }
     // When pushed below the selection, also clear the teardrop handles hanging there.
     val handleClearance = with(density) { (2 * com.xnotes.canvas.TextHandles.RADIUS_DP).dp.toPx() }
     val centerX = ((rect.left + rect.right) / 2.0).toFloat()
-    val xPx = (centerX - barWidthPx / 2f).coerceAtLeast(margin)
+    val xPx = (centerX - barWidthPx / 2f).coerceIn(
+        margin, (editor.state.viewportW - barWidthPx - margin).coerceAtLeast(margin),
+    )
     val above = rect.top.toFloat() - barHeightPx - gap
     val below = rect.bottom.toFloat() + handleClearance + gap
     // A selection taller than the view leaves no room either side: keep the bar on screen.
@@ -731,10 +738,14 @@ fun PdfSelectionMenu(editor: Editor, onEnglishStudy: (com.xnotes.english.StudySo
                 .floatingBar()
                 .padding(horizontal = BAR_END),
         ) {
-            ActionIcon(XnotesIcons.bookOpen, "AI 讲解") {
+            androidx.compose.material3.TextButton(onClick = {
                 editor.dismissPdfTextMenu()
                 editor.readStudySelection("ai", onEnglishStudy)
-            }
+            }) { Text("问 AI") }
+            androidx.compose.material3.TextButton(onClick = {
+                editor.dismissPdfTextMenu()
+                editor.readStudySelection("dictionary", onEnglishStudy)
+            }) { Text(stringResource(R.string.study_dictionary_find)) }
             for ((type, icon, label) in marks) {
                 ActionIcon(icon, stringResource(label)) { editor.markPdfSelection(type) }
             }
@@ -745,11 +756,13 @@ fun PdfSelectionMenu(editor: Editor, onEnglishStudy: (com.xnotes.english.StudySo
                     onDismissRequest = { overflowOpen = false },
                     properties = PopupProperties(focusable = false),
                 ) {
-                    MenuItem("问 AI", onClick = {
+                    MenuItem("通用提问", onClick = {
                         overflowOpen = false
                         editor.dismissPdfTextMenu()
                         editor.readStudySelection("ask", onEnglishStudy)
                     })
+                    MenuItem("选句", onClick = { overflowOpen = false; editor.expandPdfStudySelection(false) })
+                    MenuItem("选段", onClick = { overflowOpen = false; editor.expandPdfStudySelection(true) })
                     MenuItem("做笔记", onClick = {
                         overflowOpen = false
                         editor.dismissPdfTextMenu()

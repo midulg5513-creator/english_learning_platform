@@ -55,6 +55,7 @@ fun InfiniteToolbar(
     onInsertAudio: () -> Unit = {},
     onRecordAudio: () -> Unit = {},
     onTakePhoto: () -> Unit = {},
+    onAskAi: (() -> Unit)? = null,
 ) {
     // The stroke tools use the same designed drawables the paged toolbar does, so a pen looks like
     // a pen on either canvas rather than like a generic glyph.
@@ -85,6 +86,7 @@ fun InfiniteToolbar(
     ToolbarFrame(
         armed = editor.tool,
         trailing = {
+            onAskAi?.let { NoteAssistantButton(it) }
             onClosePane?.let {
                 ClosePaneButton(it)
                 BarEndGap()
@@ -116,6 +118,10 @@ fun InfiniteToolbar(
                                     hint = if (armed && configurable) stringResource(R.string.tip_tap_for_settings) else null,
                                 ) {
                                     when {
+                                        tool.isStroke && editor.wandEnabled -> {
+                                            editor.toggleWand()
+                                            editor.armTool(tool)
+                                        }
                                         tool == Tool.ERASER && editor.tool == tool -> eraserOpen = true
                                         tool == Tool.SHAPE && editor.tool == tool -> shapeOpen = true
                                         tool == Tool.SELECT && editor.tool == tool -> selectOpen = true

@@ -675,6 +675,11 @@ class InfiniteInteraction(
     }
 
     private fun handlePointerUp(e: MotionEvent) {
+        if (mode == CanvasPointerMode.DRAW && InteractionController.drawingPointerLifted(drawingPointerId, e.getPointerId(e.actionIndex))) {
+            if (InteractionController.isCancelledLift(e)) takeBackTouch() else endDraw(e)
+            mode = CanvasPointerMode.IDLE
+            return
+        }
         if (mode != CanvasPointerMode.PINCH) return
         // Dropping to one finger continues as a pan from wherever that finger is, so a pinch that
         // relaxes into a drag does not jump.
@@ -705,7 +710,9 @@ class InfiniteInteraction(
         panMayDismiss = false
         if (mode == CanvasPointerMode.PAN && panMayCommit && panWasTap(e.getX(0).toDouble(), e.getY(0).toDouble())) onCommitText()
         panMayCommit = false
-        if (mode == CanvasPointerMode.DRAW) endDraw(e)
+        if (mode == CanvasPointerMode.DRAW) {
+            if (InteractionController.isCancelledLift(e)) takeBackTouch() else endDraw(e)
+        }
         if (mode == CanvasPointerMode.ERASE) {
             endErase()
             onEraseLifted()

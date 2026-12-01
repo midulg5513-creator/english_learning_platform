@@ -997,6 +997,9 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
                 invalidateThumb(res.uri)
             } else if (wasDirty && infiniteOrNull?.document === doc) {
                 doc.dirty = true // nothing was written; the edits are still unsaved
+                say("自动保存失败，修改仍在编辑器中。", "重试保存" to {
+                    if (infiniteOrNull?.document === doc) flushCanvasAutosave()
+                })
             }
             onDone?.invoke()
         }
@@ -1024,7 +1027,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         canvasDebounceJob?.cancel()
         val uri = canvasAutosaveUri
         val doc = infiniteOrNull?.document
-        if (uri == null || doc == null || !doc.dirty) { onDone(); return }
+        if (uri == null || doc == null || (!doc.dirty && canvasWriteJob?.isActive != true)) { onDone(); return }
         val title = doc.displayName ?: doc.title
         if (showOverlay) savingNote = true
         autosaveScope.launch {
@@ -1032,7 +1035,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
             if (!doc.dirty) { savingNote = false; onDone(); return@launch }
             startCanvasWrite(uri, doc, title) {
                 savingNote = false
-                onDone()
+                if (!doc.dirty) onDone()
             }
         }
     }
@@ -1234,7 +1237,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         }
         ctrl.onSettled = { pdfTextMenu = ctrl.menuAnchor() }
         ctrl.onCleared = { pdfTextMenu = null }
-        ctrl.onNoTextLayer = { say("此页没有可选文字，可以手写或输入笔记。") }
+        ctrl.onNoTextLayer = { say("此页没有可选文字。", "框选问 AI" to { selectTool(Tool.SCREENSHOT) }) }
         ctrl.onMarked = { sel -> controller.configFor(Tool.MARKUP).markupMode.type?.let { markSelection(sel, it) } }
         ctrl.drawMark = { r, page, quads ->
             val cfg = controller.configFor(Tool.MARKUP)
@@ -1482,6 +1485,10 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         }
     }
 
+    /** The match prev and next step from, tinted stronger on its page. */
+    var searchCurrent by mutableStateOf<SearchHit?>(null)
+        private set
+
     private val searchTints = com.xnotes.canvas.SearchTints(
         state, pdfTexts, frame = { publishedFlow?.frame }, onViewChanged = { refreshView() }, requestRender = { onRender() },
     ).also { controller.searchTints = it }
@@ -1550,6 +1557,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
                     com.xnotes.english.joinPdfLines(selected.text(texts::get)),
                     first?.text((start - 800).coerceAtLeast(0), start).orEmpty(),
                     last?.text(end, (end + 800).coerceAtMost(last.length)).orEmpty(),
+                    hasPdfLineWraps = true,
                 )
             }
             if (pdfSource !== source) return@launch
@@ -1559,21 +1567,208 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         }
     }
 
-    suspend fun jumpToStudyRange(range: com.xnotes.english.StudyRange) {
+    fun expandPdfStudySelection(paragraph: Boolean) {
+        val selected = pdfText.selection ?: return
+        val source = pdfSource ?: return
+        val firstPage = selected.start.page
+        val lastPage = selected.end.page
+        val firstKey = state.document.pages.getOrNull(firstPage)?.pdfKey ?: return
+        val lastKey = state.document.pages.getOrNull(lastPage)?.pdfKey ?: return
+        autosaveScope.launch {
+            val expanded = withContext(Dispatchers.IO) {
+                fun range(key: Int, from: Int, to: Int?): IntRange {
+                    val page = source.text.get(key) ?: return IntRange.EMPTY
+                    val offsets = IntArray(page.length + 1)
+                    val text = buildString {
+                        for (i in 0 until page.length) {
+                            offsets[i] = length
+                            appendCodePoint(page.codepoint(i))
+                        }
+                        offsets[page.length] = length
+                    }
+                    val start = offsets[from.coerceIn(0, page.length)]
+                    val end = offsets[(to ?: page.length).coerceIn(0, page.length)]
+                    val result = com.xnotes.english.expandStudyText(text, start, end, paragraph)
+                    if (result.isEmpty()) return IntRange.EMPTY
+                    return offsets.binarySearch(result.first) until offsets.binarySearch(result.last + 1)
+                }
+                val first = range(firstKey, selected.start.index, selected.end.index.takeIf { firstPage == lastPage })
+                val last = if (firstPage == lastPage) first else range(lastKey, 0, selected.end.index)
+                if (first.isEmpty() || last.isEmpty()) null else com.xnotes.core.pdf.TextSelection(
+                    com.xnotes.core.pdf.TextPos(firstPage, first.first),
+                    com.xnotes.core.pdf.TextPos(lastPage, last.last + 1),
+                )
+            }
+            if (pdfSource === source && pdfText.selection == selected && expanded != null) {
+                pdfText.restore(expanded)
+                pdfTextMenu = pdfText.menuAnchor()
+            }
+        }
+    }
+
+    internal suspend fun searchStudyDocument(question: String): List<com.xnotes.english.StudyExcerpt> {
+        val source = pdfSource
+        val document = state.document
+        val keys = state.document.pages.map { it.pdfKey }
+        val typed = searchCorpus(source).typedTexts()
+        val pdfExcerpts = keys.asSequence().flatMapIndexed { page, key ->
+            val text = key?.let { source?.searchText(it) } ?: return@flatMapIndexed emptySequence()
+            com.xnotes.english.studyChunks(text.text, "第 ${page + 1} 页", page, text::sourceStart, text::sourceEnd)
+        }
+        val typedExcerpts = typed.asSequence().flatMap { item ->
+            val text = SearchText.of(item.source)
+            com.xnotes.english.studyChunks(text.text, "", 0, { it }, { it }).mapNotNull { excerpt ->
+                val start = excerpt.range.start
+                val end = excerpt.range.end
+                val page = item.pageOf(text.sourceStart(start))
+                if (page < 0) null else excerpt.copy(
+                    label = "笔记 · 第 ${page + 1} 页",
+                    range = com.xnotes.english.StudyRange(page, -1, page, -1),
+                    typedHit = SearchHit(page, item.target, text, start, end),
+                )
+            }
+        }
+        return com.xnotes.english.findStudyExcerpts(question, pdfExcerpts + typedExcerpts)
+            .takeIf { pdfSource === source && state.document === document }.orEmpty()
+    }
+
+    internal suspend fun searchStudyLibrary(root: String, question: String): List<com.xnotes.english.StudyExcerpt> {
+        val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        val cacheId = java.util.UUID.nameUUIDFromBytes(root.toByteArray(Charsets.UTF_8))
+        val cache = java.io.File(appContext.cacheDir, "study-library-fts-v1-$cacheId.db")
+        return com.xnotes.english.searchIndexedLibrary(cache, question) { visit ->
+            val folders = ArrayDeque<Pair<String, String>>()
+            val visited = HashSet<String>()
+            folders.add(browseRootDocId(root) to "")
+            while (folders.isNotEmpty() && job?.isActive != false) {
+                val (id, path) = folders.removeFirst()
+                if (!visited.add(id)) continue
+                for (entry in browseChildren(root, id)) {
+                    if (job?.isActive == false) break
+                    val label = path + entry.name
+                    if (entry.isDir) {
+                        folders.add(browseDocId(entry.documentUri) to "$label/")
+                    } else {
+                        val kind = DocumentKind.ofName(entry.name)
+                        if (kind == DocumentKind.CANVAS || kind == null) continue
+                        val stamp = "${entry.modified}:${entry.size}".takeIf { entry.modified > 0 && entry.size > 0 }
+                        visit(entry.documentUri, label, stamp) { emit -> readStudyLibraryEntry(entry, label, job, emit) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun readStudyLibraryEntry(
+        entry: BrowseEntry,
+        label: String,
+        job: kotlinx.coroutines.Job?,
+        emit: (com.xnotes.english.StudyExcerpt) -> Unit,
+    ): Boolean {
+        val kind = DocumentKind.ofName(entry.name) ?: return false
+        val book = if (kind.isEnglishMaterial) try {
+            com.xnotes.english.loadEnglishDocument(appContext, android.net.Uri.parse(entry.documentUri), entry.name)
+        } catch (_: Exception) {
+            return false
+        } else null
+        if (book != null) {
+            for ((chapter, start) in book.chapterOffsets.withIndex()) {
+                if (job?.isActive == false) return false
+                val end = book.chapterOffsets.getOrNull(chapter + 1) ?: book.text.length
+                val section = book.sections[chapter].title.ifBlank { "第 ${chapter + 1} 节" }
+                com.xnotes.english.studyChunks(book.text.substring(start, end), "$label · $section",
+                    chapter, { start + it }, { start + it }).forEach(emit)
+            }
+            return true
+        }
+        if (kind != DocumentKind.PDF && kind != DocumentKind.NOTE) return false
+        val document = try {
+            readStoredNote(entry.documentUri, entry.name)
+        } catch (_: Exception) {
+            null
+        } ?: return false
+        try {
+            val pdf = document.pdfFile?.let { com.xnotes.platform.PdfSource.open(it) }
+            try {
+                for ((page, model) in document.pages.withIndex()) {
+                    if (job?.isActive == false) return false
+                    val text = model.pdfKey?.let { pdf?.searchText(it) } ?: continue
+                    com.xnotes.english.studyChunks(text.text, "$label · 第 ${page + 1} 页",
+                        page, text::sourceStart, text::sourceEnd).forEach(emit)
+                }
+            } finally {
+                pdf?.close()
+            }
+            val frame = if (document.flow.isEmpty) null else themedFlowLayout(document.flow).layout(
+                document.flow, document.pages.map { PageBox(it.sourceWidth, it.sourceHeight) },
+                document.dpi, firstPage = flowStart(document),
+            )
+            for (item in TypedTexts.of(document.pages, document.flow, frame)) {
+                if (job?.isActive == false) return false
+                com.xnotes.english.studyChunks(item.source, "", 0, { it }, { it }).forEach { excerpt ->
+                    val page = item.pageOf(excerpt.range.start)
+                    if (page >= 0) emit(excerpt.copy(label = "$label · 笔记第 ${page + 1} 页",
+                        range = com.xnotes.english.StudyRange(page, -1, page, -1)))
+                }
+            }
+        } finally {
+            document.pdfFile?.delete()
+            deleteImageTemps(document)
+        }
+        return true
+    }
+
+    internal suspend fun openStudyExcerpt(excerpt: com.xnotes.english.StudyExcerpt) {
+        val hit = excerpt.typedHit
+        if (hit == null) jumpToStudyRange(excerpt.range, excerpt.text) else showSearchHit(hit)
+    }
+
+    suspend fun jumpToStudyRange(range: com.xnotes.english.StudyRange, quote: String? = null) {
+        if (range.start == -1 && range.end == -1) {
+            goToPage(range.startPage)
+            return
+        }
         val source = pdfSource ?: return
         val pages = state.document.pages
         val first = pages.getOrNull(range.startPage)?.pdfKey ?: return
         val last = pages.getOrNull(range.endPage)?.pdfKey ?: return
-        val valid = withContext(Dispatchers.IO) {
-            range.start in 0..(source.text.get(first)?.length ?: 0) &&
-                range.end in 0..(source.text.get(last)?.length ?: 0)
+        if (quote != null && range.startPage == range.endPage) {
+            val hit = withContext(Dispatchers.IO) {
+                val pageText = source.text.get(first) ?: return@withContext null
+                val text = SearchText.of(pageText)
+                val normalizedOffset = text.text.indices.firstOrNull { text.sourceStart(it) == range.start } ?: -1
+                val start = com.xnotes.english.relocateStudyQuote(text.text, quote, normalizedOffset)
+                    ?: return@withContext null
+                SearchHit(range.startPage, com.xnotes.core.search.SearchTarget.Pdf, text, start, start + quote.length)
+            }
+            if (pdfSource !== source) return
+            goToPage(range.startPage)
+            if (hit == null) {
+                pdfText.clear()
+                say("这一页已找不到唯一匹配的引用。")
+            } else {
+                searchTints.reveal(hit)
+                pdfText.restore(com.xnotes.core.pdf.TextSelection.between(
+                    com.xnotes.core.pdf.TextPos(hit.page, hit.sourceStart),
+                    com.xnotes.core.pdf.TextPos(hit.page, hit.sourceEnd),
+                ))
+            }
+            return
+        }
+        val resolved = withContext(Dispatchers.IO) {
+            range.takeIf {
+                it.start in 0..(source.text.get(first)?.length ?: 0) &&
+                    it.end in 0..(source.text.get(last)?.length ?: 0)
+            }
         }
         if (pdfSource !== source) return
         goToPage(range.startPage)
-        if (valid) pdfText.restore(com.xnotes.core.pdf.TextSelection.between(
-            com.xnotes.core.pdf.TextPos(range.startPage, range.start),
-            com.xnotes.core.pdf.TextPos(range.endPage, range.end),
-        ))
+        if (resolved != null) {
+            pdfText.restore(com.xnotes.core.pdf.TextSelection.between(
+                com.xnotes.core.pdf.TextPos(resolved.startPage, resolved.start),
+                com.xnotes.core.pdf.TextPos(resolved.endPage, resolved.end),
+            ))
+        }
     }
 
     /** Copies the PDF text selection, raw: the PDF's own order, line breaks and hyphens. */
@@ -2268,6 +2463,9 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         if (search != null) {
             closeSearchSession()
             openSearchSession()
+        } else {
+            searchCurrent = null
+            searchTints.show(null, null)
         }
     }
 
@@ -3612,10 +3810,6 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
 
     /** The open search's matches so far; null while the tab is closed or the query empty. */
     var searchResults by mutableStateOf<SearchResults?>(null)
-        private set
-
-    /** The match prev and next step from, tinted stronger on its page. */
-    var searchCurrent by mutableStateOf<SearchHit?>(null)
         private set
 
     private var search: SearchSession? = null
@@ -6483,6 +6677,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
                 com.xnotes.platform.PdfExports.kick() // nothing to do while the note is on screen, which holds its file
             } else if (wasDirty && state.document === doc) {
                 doc.dirty = true; dirty = true // nothing was written; the edits are still unsaved
+                say("自动保存失败，修改仍在编辑器中。", "重试保存" to { if (state.document === doc) flushAutosave() })
             }
             state.autosaveStatus = if (res != null) "done" else "failed"
             state.lastSaveTotalMs = msSince(startNs)
@@ -6527,7 +6722,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
     private fun flushThen(showOverlay: Boolean, onDone: () -> Unit) {
         noteDebounceJob?.cancel()
         val uri = autosaveUri
-        if (uri == null || !state.document.dirty) { onDone(); return }
+        if (uri == null || (!state.document.dirty && noteWriteJob?.isActive != true)) { onDone(); return }
         if (showOverlay) savingNote = true
         autosaveScope.launch {
             noteWriteJob?.join() // a write already going out finishes first; it may be all there was
@@ -6537,7 +6732,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
             state.lastSaveSnapshotMs = msSince(startNs)
             startNoteWrite(uri, snapshot, state.document.displayName ?: state.document.title, startNs) {
                 savingNote = false
-                onDone()
+                if (!state.document.dirty) onDone()
             }
         }
     }
@@ -7608,11 +7803,21 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
     // --- tools & colour ---
 
     fun selectTool(t: Tool) {
+        if (t.isStroke && wandEnabled) toggleWand()
         // The markup tool marks a PDF's text: a note without one gets Pan, and the next with one gets it back.
         markupResting = t == Tool.MARKUP && !hasPdf
         val armed = if (markupResting) Tool.PAN else t
         controller.setTool(armed)
         tool = armed
+    }
+
+    fun armStudyCapture() {
+        if (canvasOpen) {
+            infinite.armTool(Tool.LASSO)
+        } else {
+            selectTool(Tool.SCREENSHOT)
+            controller.armStudyCapture()
+        }
     }
 
 

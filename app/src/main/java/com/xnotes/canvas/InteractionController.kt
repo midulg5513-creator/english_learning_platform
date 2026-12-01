@@ -639,7 +639,16 @@ class InteractionController(
         toolConfigs[t] = config
     }
 
+    private var studyCaptureArmed = false
+
+    fun armStudyCapture() {
+        setTool(Tool.SCREENSHOT)
+        pdfText?.clear()
+        studyCaptureArmed = true
+    }
+
     fun setTool(t: Tool) {
+        studyCaptureArmed = false
         if (t == tool) {
             return
         }
@@ -850,6 +859,8 @@ class InteractionController(
         //  - otherwise the armed tool.
         val buttonHeld = stylusButtons.heldFor(e) && !readOnly
         val effectiveTool: Tool = when {
+            studyCaptureArmed && tool == Tool.SCREENSHOT &&
+                toolType != MotionEvent.TOOL_TYPE_ERASER && !buttonHeld -> Tool.SCREENSHOT
             readOnly -> Tool.PAN
             toolType == MotionEvent.TOOL_TYPE_ERASER -> Tool.ERASER
             buttonHeld && penButtonTool != null -> penButtonTool!!
@@ -1133,6 +1144,10 @@ class InteractionController(
     }
 
     private fun handlePointerUp(e: MotionEvent) {
+        if (mode == PointerMode.DRAW && drawingPointerLifted(drawingPointerId, e.getPointerId(e.actionIndex))) {
+            if (isCancelledLift(e)) takeBackTouch() else endDraw(e)
+            return
+        }
         if (mode == PointerMode.RULER_TRANSFORM) {
             // One finger lifted: fall back to a single-finger move with whichever finger remains.
             val up = e.actionIndex
@@ -1155,7 +1170,7 @@ class InteractionController(
         val idx = e.findPointerIndex(drawingPointerId).coerceAtLeast(0)
         val content = state.viewportToContent(Pt(e.getX(idx).toDouble(), e.getY(idx).toDouble()))
         when (mode) {
-            PointerMode.DRAW -> endDraw(e)
+            PointerMode.DRAW -> if (isCancelledLift(e)) takeBackTouch() else endDraw(e)
             PointerMode.PAN -> {
                 mode = PointerMode.IDLE
                 val upViewport = Pt(e.getX(idx).toDouble(), e.getY(idx).toDouble())
@@ -2245,6 +2260,7 @@ class InteractionController(
 
     /** After a capture is copied, return to the previous pen, mirroring the eraser's switch-back. */
     fun switchBackAfterScreenshot() {
+        studyCaptureArmed = false
         if (tool != Tool.SCREENSHOT) return
         val back = toolBeforeScreenshot ?: return
         if (back.isStroke) setTool(back)
@@ -5269,6 +5285,9 @@ class InteractionController(
 
         internal fun isCancelledLift(flags: Int, sdk: Int): Boolean =
             sdk >= Build.VERSION_CODES.TIRAMISU && (flags and MotionEvent.FLAG_CANCELED) != 0
+
+        internal fun drawingPointerLifted(drawingId: Int, liftedId: Int): Boolean =
+            drawingId >= 0 && drawingId == liftedId
 
         /** Magic wand: idle time (ms) after the last stroke before the held batch fades. */
         const val WAND_HOLD_MS = 1000L

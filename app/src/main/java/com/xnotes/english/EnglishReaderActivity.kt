@@ -7,6 +7,10 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.provider.DocumentsContract
 import android.text.Html
+import android.text.Spannable
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
@@ -21,6 +25,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.res.stringResource
+import com.xnotes.R
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -132,6 +139,7 @@ data class EnglishDocument(val title: String, val sections: List<EnglishSection>
 private const val ENGLISH_STUDY_ACTION = 0x584e
 internal const val ENGLISH_SOURCE_SCHEME = "xnotes-source:"
 private const val EXTRA_SOURCE_OFFSET = "english_source_offset"
+private const val EXTRA_SOURCE_QUOTE = "english_source_quote"
 
 class EnglishReaderActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -144,7 +152,8 @@ class EnglishReaderActivity : ComponentActivity() {
         val name = documentName(uri) ?: "English material"
         setContent {
             XnotesTheme(Palette.DEFAULT, CornerStyle.ROUNDED) {
-                EnglishReaderScreen(uri, name, intent.getIntExtra(EXTRA_SOURCE_OFFSET, -1), onClose = ::finish)
+                EnglishReaderScreen(uri, name, intent.getIntExtra(EXTRA_SOURCE_OFFSET, -1),
+                    intent.getStringExtra(EXTRA_SOURCE_QUOTE), onClose = ::finish)
             }
         }
     }
@@ -157,7 +166,7 @@ class EnglishReaderActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, onClose: () -> Unit) {
+private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, initialQuote: String?, onClose: () -> Unit) {
     val context = LocalContext.current
     val scroll = rememberScrollState()
     val readerPadding = with(LocalDensity.current) { 28.dp.roundToPx() }
@@ -173,6 +182,9 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, onCl
     var chapterPicker by remember { mutableStateOf(false) }
     var part by remember(uri) { mutableStateOf(0) }
     val readerTextColor = MaterialTheme.colorScheme.onSurface.toArgb()
+    val highlightColor = MaterialTheme.colorScheme.tertiaryContainer.toArgb()
+    val citationHighlight = remember(highlightColor) { BackgroundColorSpan(highlightColor) }
+    var citationRange by remember(uri) { mutableStateOf<IntRange?>(null) }
     var loading by remember(uri) { mutableStateOf(true) }
     var document by remember(uri) { mutableStateOf<EnglishDocument?>(null) }
     var error by remember(uri) { mutableStateOf<String?>(null) }
@@ -181,6 +193,7 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, onCl
     var sourceEnd by remember(uri) { mutableStateOf(-1) }
     val selection = passage.selection
     var assistantOpen by remember(uri) { mutableStateOf(false) }
+    var dictionarySelection by remember(uri) { mutableStateOf<Pair<StudySource, EnglishPassage>?>(null) }
     var saveConfirm by remember { mutableStateOf(false) }
 
     val readAloud: () -> Unit = { listening = true }
@@ -190,9 +203,28 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, onCl
         val endChapter = chapters.indexOfLast { it < sourceEnd }.coerceAtLeast(startChapter)
         return StudySource(uri.toString(), StudyRange(startChapter, sourceOffset, endChapter, sourceEnd), quote)
     }
-    fun goTo(offset: Int) {
+    fun goTo(offset: Int, quote: String? = null) {
+        citationRange = quote?.takeIf(String::isNotEmpty)?.let { offset until offset + it.length }
         part = (document?.partOffsets?.indexOfLast { it <= offset } ?: 0).coerceAtLeast(0)
         jump = offset
+    }
+    fun openExcerpt(excerpt: StudyExcerpt) {
+        val text = document?.text ?: return
+        assistantOpen = false
+        val offset = relocateStudyQuote(text, excerpt.text, excerpt.range.start)
+        if (offset != null) goTo(offset, excerpt.text)
+        else scope.launch { snackbar.showSnackbar("原文已修改，找不到唯一匹配的引用。") }
+    }
+    suspend fun searchDocument(question: String): List<StudyExcerpt> {
+        val book = document ?: return emptyList()
+        return searchIndexedBook(File(context.cacheDir, "study-fts-v1-$material.db"), book, question)
+    }
+    fun expandSelection(paragraph: Boolean) {
+        val view = readerView ?: return
+        val value = view.text as? android.text.Spannable ?: return
+        val base = document?.partOffsets?.getOrNull(part) ?: return
+        val range = expandStudyText(value.toString(), sourceOffset - base, sourceEnd - base, paragraph)
+        if (!range.isEmpty()) android.text.Selection.setSelection(value, range.first, range.last + 1)
     }
     fun saveNote(quote: String, answer: String) {
         runCatching {
@@ -215,7 +247,9 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, onCl
         try {
             val value = withContext(Dispatchers.IO) { loadEnglishDocument(context, uri, name) }
             document = value
-            goTo(jump.coerceAtLeast(0))
+            val target = if (initialQuote == null) jump else relocateStudyQuote(value.text, initialQuote, initialOffset)
+            goTo((target ?: library.position(material)).coerceAtLeast(0), initialQuote.takeIf { target != null })
+            if (target == null) scope.launch { snackbar.showSnackbar("原文已修改，找不到唯一匹配的引用。") }
             error = null
         } catch (failure: Exception) {
             error = failure.message ?: "无法读取英语资料"
@@ -245,8 +279,10 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, onCl
                 actions = {
                     if ((document?.sections?.size ?: 0) > 1) TextButton(onClick = { chapterPicker = true }) { Text("目录") }
                     TextButton(onClick = { notesOpen = !notesOpen; assistantOpen = false }) { Text("本篇笔记") }
-                    IconButton(onClick = { assistantOpen = true }) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = "AI 助手")
+                    TextButton(onClick = { assistantOpen = true; notesOpen = false }) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("AI 助手")
                     }
                 },
             )
@@ -302,14 +338,32 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, onCl
                                 setPadding(0, 0, 0, (40 * resources.displayMetrics.density).toInt())
                                 customSelectionActionModeCallback = object : ActionMode.Callback {
                                     override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                                        menu.add(0, ENGLISH_STUDY_ACTION, 0, "AI 讲解")
+                                        menu.add(0, ENGLISH_STUDY_ACTION, 0, "问 AI").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
                                         menu.add(0, ENGLISH_STUDY_ACTION + 1, 1, "做笔记")
                                         menu.add(0, ENGLISH_STUDY_ACTION + 2, 2, "朗读")
+                                        menu.add(0, ENGLISH_STUDY_ACTION + 3, 3, "选句")
+                                        menu.add(0, ENGLISH_STUDY_ACTION + 4, 4, "选段")
+                                        menu.add(0, ENGLISH_STUDY_ACTION + 5, 1, R.string.study_dictionary_find)
                                         return true
                                     }
                                     override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
                                     override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                                        if (item.itemId !in ENGLISH_STUDY_ACTION..ENGLISH_STUDY_ACTION + 2) return false
+                                        if (item.itemId !in ENGLISH_STUDY_ACTION..ENGLISH_STUDY_ACTION + 5) return false
+                                        if (item.itemId == ENGLISH_STUDY_ACTION + 5) {
+                                            val quote = passage.selection
+                                            if (quote.isNotBlank()) dictionarySelection = source(quote) to passage
+                                            mode.finish()
+                                            return true
+                                        }
+                                        if (item.itemId >= ENGLISH_STUDY_ACTION + 3) {
+                                            val value = text
+                                            val range = expandStudyText(value.toString(), minOf(selectionStart, selectionEnd),
+                                                maxOf(selectionStart, selectionEnd), item.itemId == ENGLISH_STUDY_ACTION + 4)
+                                            if (value is android.text.Spannable && !range.isEmpty()) {
+                                                android.text.Selection.setSelection(value, range.first, range.last + 1)
+                                            }
+                                            return true
+                                        }
                                         mode.finish()
                                         if (passage.selection.isNotBlank()) when (item.itemId) {
                                             ENGLISH_STUDY_ACTION -> assistantOpen = true
@@ -324,8 +378,21 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, onCl
                         },
                         update = { view ->
                             val content = partText
-                            if (view.text.toString() != content) view.text = content
+                            if (view.text.toString() != content || view.text !is Spannable) {
+                                view.text = SpannableString(content)
+                            }
                             view.setTextColor(readerTextColor)
+                            (view.text as? Spannable)?.let { text ->
+                                val start = ((citationRange?.first ?: partStart) - partStart).coerceIn(0, content.length)
+                                val end = ((citationRange?.last?.plus(1) ?: partStart) - partStart).coerceIn(0, content.length)
+                                if (start < end) {
+                                    if (text.getSpanStart(citationHighlight) != start || text.getSpanEnd(citationHighlight) != end) {
+                                        text.setSpan(citationHighlight, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                    }
+                                } else if (text.getSpanStart(citationHighlight) >= 0) {
+                                    text.removeSpan(citationHighlight)
+                                }
+                            }
                             if (jump >= 0 && content.isNotEmpty()) {
                                 view.post {
                                     if (jump >= 0) view.layout?.let { layout ->
@@ -346,11 +413,20 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, onCl
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(selection, maxLines = 3, overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.bodyMedium)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row {
+                                    TextButton(onClick = { expandSelection(false) }) { Text("选句") }
+                                    TextButton(onClick = { expandSelection(true) }) { Text("选段") }
+                                }
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(onClick = { assistantOpen = true }) {
                                         Icon(Icons.Default.AutoAwesome, null, Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("AI 讲解")
+                                        Text("问 AI")
+                                    }
+                                    if (dictionaryStudyTerm(selection) != null) {
+                                        TextButton(onClick = { dictionarySelection = source(selection) to passage }) {
+                                            Text(stringResource(R.string.study_dictionary_find))
+                                        }
                                     }
                                     TextButton(onClick = { saveConfirm = true }) {
                                         Icon(Icons.Default.BookmarkAdd, null, Modifier.size(18.dp))
@@ -372,14 +448,18 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, onCl
                   if (wide && assistantOpen) Column(Modifier.width(360.dp).padding(12.dp)) {
                       EnglishStudySheet(selection, { assistantOpen = false }, { quote, answer ->
                           saveNote(quote, answer)
-                      }, passage, library.session(source(selection)), inline = true)
+                        }, passage, library.session(source(selection)), inline = true,
+                            searchDocument = ::searchDocument,
+                            sourceAnswerScope = "document:$material",
+                            vocabularySource = source(selection).takeIf { sourceOffset >= 0 && selection.isNotBlank() },
+                            onOpenExcerpt = ::openExcerpt)
                   }
                 }
             }
         }
     }
 
-    if (notesOpen && !wide) ModalBottomSheet(onDismissRequest = { notesOpen = false }) {
+    if (notesOpen && !assistantOpen && !wide) ModalBottomSheet(onDismissRequest = { notesOpen = false }) {
         StudyNotesPanel(library.notes(material)) { openStudyDocument(context, it.uri) }
     }
     if (listening) EnglishListeningDialog(selection) { listening = false }
@@ -401,6 +481,10 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, onCl
     )
     if (assistantOpen && !wide) EnglishStudySheet(
         passageText = selection,
+        searchDocument = ::searchDocument,
+        sourceAnswerScope = "document:$material",
+        vocabularySource = source(selection).takeIf { sourceOffset >= 0 && selection.isNotBlank() },
+        onOpenExcerpt = ::openExcerpt,
         passage = passage,
         session = library.session(source(selection)),
         onDismiss = { assistantOpen = false },
@@ -409,6 +493,17 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, onCl
             assistantOpen = false
         },
     )
+
+    dictionarySelection?.let { (selected, selectedPassage) ->
+        EnglishDictionaryDialog(dictionaryStudyTerm(selected.quote).orEmpty(), selected.quote, selected,
+            onDismiss = { dictionarySelection = null },
+            passage = selectedPassage,
+            onSave = { entry, quote ->
+                openEnglishNote(context, document?.title ?: name, quote, entry.noteMarkdown(),
+                    linkedSource = selected.takeIf { quote.isNotBlank() })
+            },
+        )
+    }
 
     if (saveConfirm) AlertDialog(
         onDismissRequest = { saveConfirm = false },
@@ -510,43 +605,56 @@ internal fun openEnglishSource(context: Context, target: String): Boolean {
     }.getOrNull() ?: return false
     val kind = com.xnotes.core.util.DocumentKind.ofName(name)
     if (indexed != null && (kind == com.xnotes.core.util.DocumentKind.PDF || kind == com.xnotes.core.util.DocumentKind.NOTE)) {
-        openStudyDocument(context, source.toString(), indexed.range)
+        openStudyDocument(context, source.toString(), indexed.range, indexed.quote.takeIf(String::isNotBlank))
         return true
     }
     if (kind?.isEnglishMaterial != true) return false
-    context.startActivity(Intent(context, EnglishReaderActivity::class.java)
-        .setData(source).putExtra(EXTRA_SOURCE_OFFSET, offset)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    openStudyDocument(context, source.toString(), StudyRange(0, offset, 0, offset),
+        indexed?.quote?.takeIf(String::isNotBlank))
     return true
 }
 
-internal fun openStudyDocument(context: Context, uri: String, range: StudyRange? = null) {
+internal fun openStudyDocument(context: Context, uri: String, range: StudyRange? = null, quote: String? = null) {
+    val source = Uri.parse(uri)
+    if (range != null) {
+        val name = runCatching {
+            context.contentResolver.query(source, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull()
+        if (name != null && com.xnotes.core.util.DocumentKind.ofName(name)?.isEnglishMaterial == true) {
+            context.startActivity(Intent(context, EnglishReaderActivity::class.java)
+                .setData(source).putExtra(EXTRA_SOURCE_OFFSET, range.start)
+                .putExtra(EXTRA_SOURCE_QUOTE, quote)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
+    }
     context.startActivity(Intent(context, EditorActivity::class.java).apply {
         action = "${context.packageName}.STUDY"
-        data = Uri.parse(uri)
+        data = source
         range?.let { putExtra("studyRange", intArrayOf(it.startPage, it.start, it.endPage, it.end)) }
+        quote?.let { putExtra("studyQuote", it) }
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     })
 }
 
-private suspend fun loadEnglishDocument(context: Context, uri: Uri, name: String): EnglishDocument =
-    withContext(Dispatchers.IO) {
-        val extension = name.substringAfterLast('.', "").lowercase()
-        require(extension in setOf("epub", "txt")) { "请选择 EPUB 或 TXT 文件" }
-        val temp = File.createTempFile("english-reader-", ".$extension", context.cacheDir)
-        try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                temp.outputStream().use { output -> copyEnglishMaterial(input, output, extension) }
-            } ?: error("无法打开资料")
-            if (extension == "txt") {
-                val text = temp.readText(Charsets.UTF_8).removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
-                require(text.isNotBlank()) { "TXT 文件没有正文" }
-                EnglishDocument(name.substringBeforeLast('.'), listOf(EnglishSection("", text)))
-            } else readEpub(temp, name.substringBeforeLast('.'))
-        } finally {
-            temp.delete()
-        }
+internal fun loadEnglishDocument(context: Context, uri: Uri, name: String): EnglishDocument {
+    val extension = name.substringAfterLast('.', "").lowercase()
+    require(extension in setOf("epub", "txt")) { "请选择 EPUB 或 TXT 文件" }
+    val temp = File.createTempFile("english-reader-", ".$extension", context.cacheDir)
+    return try {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            temp.outputStream().use { output -> copyEnglishMaterial(input, output, extension) }
+        } ?: error("无法打开资料")
+        if (extension == "txt") {
+            val text = temp.readText(Charsets.UTF_8).removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
+            require(text.isNotBlank()) { "TXT 文件没有正文" }
+            EnglishDocument(name.substringBeforeLast('.'), listOf(EnglishSection("", text)))
+        } else readEpub(temp, name.substringBeforeLast('.'))
+    } finally {
+        temp.delete()
     }
+}
 
 internal fun copyEnglishMaterial(input: InputStream, output: OutputStream, extension: String) {
     val maxBytes = if (extension == "txt") 10L * 1024 * 1024 else 80L * 1024 * 1024
