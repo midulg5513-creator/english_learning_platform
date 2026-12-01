@@ -93,6 +93,19 @@ class EnglishStudyTest {
         assertEquals("First sentence. Second sentence.", text.substring(expandStudyText(text, at, at + 6, true)))
     }
 
+    @Test fun typedCitationHighlightsOnlyAUniqueMatchOnItsPage() {
+        val text = "A spring.\nA garden."
+        val target = com.xnotes.core.search.SearchTarget.Flow(2)
+        val first = com.xnotes.core.search.TypedText(target, text) { 1 }
+        val second = com.xnotes.core.search.TypedText(target, text) { 2 }
+        val hit = findTypedStudyHit(listOf(first, second), 2, "A spring. A garden.")
+        assertEquals(2, hit?.page)
+        assertEquals(0, hit?.sourceStart)
+        assertEquals(text.length, hit?.sourceEnd)
+        assertEquals(null, findTypedStudyHit(listOf(second, second), 2, "A garden."))
+        assertEquals(null, findTypedStudyHit(listOf(first), 2, "A garden."))
+    }
+
     @Test fun vocabularyExampleJoinsPdfLineWrappedSentences() {
         val passage = EnglishPassage(
             selection = "research",

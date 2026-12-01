@@ -1725,7 +1725,22 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
 
     suspend fun jumpToStudyRange(range: com.xnotes.english.StudyRange, quote: String? = null) {
         if (range.start == -1 && range.end == -1) {
+            val document = state.document
+            val hit = if (quote.isNullOrBlank()) null else {
+                val typed = searchCorpus(pdfSource).typedTexts()
+                withContext(Dispatchers.Default) {
+                    com.xnotes.english.findTypedStudyHit(typed, range.startPage, quote)
+                }
+            }
+            if (state.document !== document) return
             goToPage(range.startPage)
+            if (hit != null) {
+                showSearchHit(hit)
+            } else if (!quote.isNullOrBlank()) {
+                searchCurrent = null
+                searchTints.show(searchResults, null)
+                say("这一页已找不到唯一匹配的引用。")
+            }
             return
         }
         val source = pdfSource ?: return

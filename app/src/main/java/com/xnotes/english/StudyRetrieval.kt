@@ -2,6 +2,8 @@ package com.xnotes.english
 
 import android.database.sqlite.SQLiteDatabase
 import com.xnotes.core.search.SearchHit
+import com.xnotes.core.search.SearchText
+import com.xnotes.core.search.TypedText
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +18,24 @@ data class StudyExcerpt(
     val typedHit: SearchHit? = null,
     val documentUri: String? = null,
 )
+
+internal fun findTypedStudyHit(typed: List<TypedText>, page: Int, quote: String): SearchHit? {
+    val needle = SearchText.of(quote).text.trim()
+    if (needle.isEmpty()) return null
+    var hit: SearchHit? = null
+    for (item in typed) {
+        val body = SearchText.of(item.source)
+        var start = body.text.indexOf(needle)
+        while (start >= 0) {
+            if (item.pageOf(body.sourceStart(start)) == page) {
+                if (hit != null) return null
+                hit = SearchHit(page, item.target, body, start, start + needle.length)
+            }
+            start = body.text.indexOf(needle, start + 1)
+        }
+    }
+    return hit
+}
 
 private val searchToken = Regex("[\\p{L}\\p{N}]+")
 private val stopWords = setOf("a", "an", "the", "of", "in", "on", "is", "are", "was", "to", "for", "and",
