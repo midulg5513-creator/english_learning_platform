@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -78,6 +79,10 @@ fun EnglishStudySheet(
     val library = remember(context) { EnglishLibrary(context) }
     var topic by remember(session) { mutableStateOf(library.activeTopic(session)) }
     var turns by remember(session) { mutableStateOf(library.turns(topic)) }
+    val conversationScroll = rememberLazyListState()
+    LaunchedEffect(topic, turns) {
+        conversationScroll.scrollToItem(turns.lastIndex.coerceAtLeast(0))
+    }
     var question by remember(session) { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
@@ -259,6 +264,7 @@ fun EnglishStudySheet(
             HorizontalDivider()
             LazyColumn(
                 Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 390.dp),
+                state = conversationScroll,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (turns.isEmpty() && !busy) item {
