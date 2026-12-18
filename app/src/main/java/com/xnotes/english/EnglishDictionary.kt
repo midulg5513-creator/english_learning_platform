@@ -27,112 +27,221 @@ internal data class EnglishDictionaryMatch(
     val relatedBaseForm: String? = null,
 )
 
+internal data class DictionaryPack(val id: Long, val name: String?, val count: Int, val enabled: Boolean)
+
 internal class EnglishDictionary(context: Context) {
     private val appContext = context.applicationContext
+    private val helper = synchronized(bundledInstallLock) {
+        databaseHelper ?: DictionaryDatabase(appContext).also { databaseHelper = it }
+    }
     private val starter by lazy {
         appContext.assets.open("study-dictionary.csv").bufferedReader().use { readStarterDictionary(it) }
     }
 
-    fun entryCount(): Int = withDatabase { database ->
-        database.rawQuery("SELECT COUNT(*) FROM entries", null).use { cursor ->
-            if (cursor.moveToFirst()) cursor.getInt(0) else 0
+    fun packs(): List<DictionaryPack> = withDatabase { database ->
+        database.rawQuery("SELECT id, name, count, enabled FROM dictionary_packs ORDER BY id DESC", null).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(DictionaryPack(
+                    cursor.getLong(0), cursor.getString(1), cursor.getInt(2), cursor.getInt(3) != 0,
+                ))
+            }
         }
+    }
+
+    fun setEnabled(id: Long, enabled: Boolean) = withDatabase { database ->
+        database.execSQL("UPDATE dictionary_packs SET enabled = ? WHERE id = ?", arrayOf(if (enabled) 1 else 0, id))
+    }
+
+    fun deletePack(id: Long) = withDatabase { database ->
+        database.delete("dictionary_packs", "id = ?", arrayOf(id.toString()))
     }
 
     fun lookup(term: String): EnglishDictionaryMatch? = withDatabase { database ->
-        findDictionaryMatch(term) { candidate ->
-            database.rawQuery(
-                "SELECT word, phonetic, definition, translation, pos FROM entries WHERE word = ? LIMIT 1",
-                arrayOf(candidate),
-            ).use { cursor ->
-                if (!cursor.moveToFirst()) null else EnglishDictionaryEntry(
-                    word = cursor.getString(0),
-                    phonetic = cursor.getString(1).orEmpty(),
-                    definition = cursor.getString(2).orEmpty(),
-                    translation = cursor.getString(3).orEmpty(),
-                    partOfSpeech = cursor.getString(4).orEmpty(),
+        val bundled = openBundled()
+        bundled.use {
+            findDictionaryMatch(term, indexedLemmas = { form ->
+                fun lemmas(db: SQLiteDatabase, sql: String): List<String> =
+                    db.rawQuery(sql, arrayOf(form)).use { cursor ->
+                        buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
+                    }
+                lemmas(database, """
+                    SELECT f.lemma FROM dictionary_forms f JOIN dictionary_packs p ON p.id = f.pack_id
+                    WHERE f.form = ? AND p.enabled = 1 ORDER BY p.id DESC, f.lemma
+                """.trimIndent()) + lemmas(bundled, "SELECT lemma FROM forms WHERE form = ? ORDER BY lemma")
+            }) { candidate ->
+                database.entry("""
+                    SELECT e.word, e.phonetic, e.definition, e.translation, e.pos
+                    FROM dictionary_entries e JOIN dictionary_packs p ON p.id = e.pack_id
+                    WHERE e.word = ? AND p.enabled = 1 ORDER BY p.id DESC LIMIT 1
+                """.trimIndent(), candidate) ?: bundled.entry(
+                    "SELECT word, phonetic, definition, translation, pos FROM entries WHERE word = ?", candidate,
+                ) ?: starter[candidate]
+            }
+        }
+    }
+
+    suspend fun importCsv(
+        input: InputStream,
+        name: String,
+        onProgress: (Int) -> Unit,
+    ): Int {
+        val job = currentCoroutineContext()
+        return input.bufferedReader(Charsets.UTF_8).use { reader ->
+            val csv = DictionaryCsvReader(reader)
+            val columns = DictionaryCsvColumns.fromHeader(csv.readRow() ?: error("CSV 文件为空"))
+            withDatabase { database ->
+                database.beginTransaction()
+                try {
+                    val packId = database.compileStatement("INSERT INTO dictionary_packs(name) VALUES (?)").use {
+                        it.bindString(1, name)
+                        it.executeInsert()
+                    }
+                    var imported = 0
+                    database.compileStatement("""
+                        INSERT OR IGNORE INTO dictionary_entries(pack_id, word, phonetic, definition, translation, pos)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                    """.trimIndent()).use { entryStatement ->
+                        database.compileStatement("""
+                            INSERT OR IGNORE INTO dictionary_forms(pack_id, form, lemma) VALUES (?, ?, ?)
+                        """.trimIndent()).use { formStatement ->
+                            while (true) {
+                                job.ensureActive()
+                                val row = csv.readRow() ?: break
+                                val entry = columns.decode(row) ?: continue
+                                entryStatement.bindLong(1, packId)
+                                listOf(entry.word, entry.phonetic, entry.definition, entry.translation, entry.partOfSpeech)
+                                    .forEachIndexed { index, value -> entryStatement.bindString(index + 2, value) }
+                                if (entryStatement.executeInsert() == -1L) continue
+                                for ((form, lemma) in dictionaryFormPairs(entry.word, row.getOrNull(columns.exchange).orEmpty())) {
+                                    formStatement.bindLong(1, packId)
+                                    formStatement.bindString(2, form)
+                                    formStatement.bindString(3, lemma)
+                                    formStatement.executeInsert()
+                                }
+                                imported++
+                                if (imported % 2000 == 0) onProgress(imported)
+                            }
+                        }
+                    }
+                    require(imported > 0) { "CSV 中没有可导入的词条" }
+                    database.execSQL("UPDATE dictionary_packs SET count = ? WHERE id = ?", arrayOf(imported.toLong(), packId))
+                    job.ensureActive()
+                    database.setTransactionSuccessful()
+                    imported
+                } finally {
+                    database.endTransaction()
+                }
+            }
+        }
+    }
+
+    private fun openBundled(): SQLiteDatabase {
+        val path = synchronized(bundledInstallLock) {
+            val file = java.io.File(appContext.noBackupFilesDir, BUNDLED_ASSET)
+            if (!file.exists()) {
+                val atomic = android.util.AtomicFile(file)
+                val output = atomic.startWrite()
+                try {
+                    appContext.assets.open(BUNDLED_ASSET).use { it.copyTo(output) }
+                    atomic.finishWrite(output)
+                } catch (failure: Exception) {
+                    atomic.failWrite(output)
+                    throw failure
+                }
+            }
+            file
+        }
+        return SQLiteDatabase.openDatabase(path.path, null, SQLiteDatabase.OPEN_READONLY)
+    }
+
+    private fun <T> withDatabase(action: (SQLiteDatabase) -> T): T =
+        action(helper.writableDatabase)
+
+    private class DictionaryDatabase(context: Context) :
+        android.database.sqlite.SQLiteOpenHelper(context, "english_dictionary.db", null, 1) {
+
+        override fun onConfigure(db: SQLiteDatabase) {
+            db.setForeignKeyConstraintsEnabled(true)
+        }
+
+        // The previous implementation left user_version at zero. SQLiteOpenHelper runs
+        // onCreate in a transaction for both an empty database and that legacy database.
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL("""
+                CREATE TABLE dictionary_packs(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT,
+                    count INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1
                 )
-            } ?: starter[candidate]
-        }
-    }
-
-    fun starterCount(): Int = starter.size
-
-    suspend fun importCsv(input: InputStream): Int {
-        val jobContext = currentCoroutineContext()
-        return input.bufferedReader(Charsets.UTF_8).use { importCsv(it, jobContext::ensureActive) }
-    }
-
-    private fun importCsv(reader: Reader, checkCancellation: () -> Unit): Int = withDatabase { database ->
-        val csv = DictionaryCsvReader(reader)
-        val header = csv.readRow() ?: error("CSV 文件为空")
-        val columns = DictionaryCsvColumns.fromHeader(header)
-        val statement = database.compileStatement(
-            "INSERT OR REPLACE INTO entries(word, phonetic, definition, translation, pos) VALUES (?, ?, ?, ?, ?)",
-        )
-        database.beginTransaction()
-        try {
-            database.delete("entries", null, null)
-            var imported = 0
-            while (true) {
-                checkCancellation()
-                val row = csv.readRow() ?: break
-                val entry = columns.decode(row) ?: continue
-                statement.bindString(1, entry.word)
-                statement.bindString(2, entry.phonetic)
-                statement.bindString(3, entry.definition)
-                statement.bindString(4, entry.translation)
-                statement.bindString(5, entry.partOfSpeech)
-                statement.executeInsert()
-                statement.clearBindings()
-                imported += 1
+            """.trimIndent())
+            db.execSQL("""
+                CREATE TABLE dictionary_entries(
+                    pack_id INTEGER NOT NULL REFERENCES dictionary_packs(id) ON DELETE CASCADE,
+                    word TEXT NOT NULL, phonetic TEXT NOT NULL, definition TEXT NOT NULL,
+                    translation TEXT NOT NULL, pos TEXT NOT NULL,
+                    PRIMARY KEY(pack_id, word)
+                )
+            """.trimIndent())
+            db.execSQL("CREATE INDEX dictionary_entries_word ON dictionary_entries(word, pack_id)")
+            db.execSQL("""
+                CREATE TABLE dictionary_forms(
+                    pack_id INTEGER NOT NULL REFERENCES dictionary_packs(id) ON DELETE CASCADE,
+                    form TEXT NOT NULL, lemma TEXT NOT NULL, PRIMARY KEY(pack_id, form, lemma)
+                ) WITHOUT ROWID
+            """.trimIndent())
+            db.execSQL("CREATE INDEX dictionary_forms_form ON dictionary_forms(form, pack_id)")
+            val legacy = db.rawQuery("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entries'", null)
+                .use { it.moveToFirst() }
+            if (legacy) {
+                db.execSQL("INSERT INTO dictionary_packs(id, count) SELECT 1, COUNT(*) FROM entries HAVING COUNT(*) > 0")
+                db.execSQL("""
+                    INSERT INTO dictionary_entries SELECT 1, word, phonetic, definition, translation, pos FROM entries
+                """.trimIndent())
+                db.execSQL("DROP TABLE entries")
             }
-            require(imported > 0) { "CSV 中没有可导入的词条" }
-            val count = database.rawQuery("SELECT COUNT(*) FROM entries", null).use { cursor ->
-                cursor.moveToFirst()
-                cursor.getInt(0)
-            }
-            database.setTransactionSuccessful()
-            count
-        } finally {
-            statement.close()
-            database.endTransaction()
         }
-    }
 
-    private fun <T> withDatabase(action: (SQLiteDatabase) -> T): T {
-        val database = appContext.openOrCreateDatabase(DATABASE_NAME, Context.MODE_PRIVATE, null)
-        try {
-            database.execSQL(
-                "CREATE TABLE IF NOT EXISTS entries (" +
-                    "word TEXT NOT NULL PRIMARY KEY COLLATE NOCASE," +
-                    "phonetic TEXT NOT NULL DEFAULT ''," +
-                    "definition TEXT NOT NULL DEFAULT ''," +
-                    "translation TEXT NOT NULL DEFAULT ''," +
-                    "pos TEXT NOT NULL DEFAULT ''" +
-                    ")",
-            )
-            return action(database)
-        } finally {
-            database.close()
-        }
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) =
+            error("Unsupported dictionary database upgrade: $oldVersion to $newVersion")
     }
 
     companion object {
-        private const val DATABASE_NAME = "english_dictionary.db"
+        const val BUNDLED_COUNT = 25_000
+        private const val BUNDLED_ASSET = "study-dictionary-ecdict-v1.db"
+        private val bundledInstallLock = Any()
+        private var databaseHelper: DictionaryDatabase? = null
     }
 }
 
+private fun SQLiteDatabase.entry(sql: String, candidate: String): EnglishDictionaryEntry? =
+    rawQuery(sql, arrayOf(candidate)).use { cursor ->
+        if (!cursor.moveToFirst()) null else EnglishDictionaryEntry(
+            cursor.getString(0), cursor.getString(1), cursor.getString(2), cursor.getString(3), cursor.getString(4),
+        )
+    }
+
+internal fun dictionaryFormPairs(word: String, exchange: String): List<Pair<String, String>> =
+    exchange.take(4096).split('/').mapNotNull { item ->
+        val form = dictionaryStudyTerm(item.substringAfter(':', "")) ?: return@mapNotNull null
+        if (form == word) return@mapNotNull null
+        when (item.substringBefore(':')) {
+            "0" -> word to form
+            "p", "d", "i", "3", "s", "r", "t" -> form to word
+            else -> null
+        }
+    }
+
 internal fun findDictionaryMatch(
     term: String,
+    indexedLemmas: (String) -> List<String> = { emptyList() },
     lookup: (String) -> EnglishDictionaryEntry?,
 ): EnglishDictionaryMatch? {
     val candidates = dictionaryLookupCandidates(term)
-    val entry = candidates.firstNotNullOfOrNull(lookup) ?: return null
-    val relatedBaseForm = irregularLemmas[entry.word]?.takeIf {
-        entry.word == candidates.first() && lookup(it) != null
-    }
-    return EnglishDictionaryMatch(entry, relatedBaseForm)
+    val word = candidates.firstOrNull() ?: return null
+    val exact = lookup(word)
+    val indexed = indexedLemmas(word)
+    val base = (listOfNotNull(irregularLemmas[word]) + indexed).distinct().firstNotNullOfOrNull(lookup)
+    if (exact != null) return EnglishDictionaryMatch(exact, base?.word)
+    return (base ?: candidates.drop(1).firstNotNullOfOrNull(lookup))?.let { EnglishDictionaryMatch(it) }
 }
 
 internal fun readStarterDictionary(reader: Reader): Map<String, EnglishDictionaryEntry> {
@@ -147,6 +256,7 @@ internal data class DictionaryCsvColumns(
     val definition: Int,
     val translation: Int,
     val partOfSpeech: Int,
+    val exchange: Int,
 ) {
     fun decode(row: List<String>): EnglishDictionaryEntry? {
         fun value(index: Int, limit: Int): String =
@@ -180,6 +290,7 @@ internal data class DictionaryCsvColumns(
                 definition = indexes["definition"] ?: -1,
                 translation = indexes["translation"] ?: -1,
                 partOfSpeech = indexes["pos"] ?: -1,
+                exchange = indexes["exchange"] ?: -1,
             )
         }
     }

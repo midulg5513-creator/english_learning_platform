@@ -1520,6 +1520,11 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         pdfTextMenu = null
     }
 
+    fun clearPdfTextSelection() {
+        pdfTextMenu = null
+        pdfText.clear()
+    }
+
     /**
      * Hands the PDF text selection to [use] on the main thread, as copied (see [TextSelection.text]).
      * Pages whose text the cache let go are read again off the main thread first.

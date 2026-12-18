@@ -23,6 +23,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.FlowRow
@@ -258,7 +259,9 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
         }
     }
 
-    BackHandler(assistantOpen) { assistantOpen = false }
+    BackHandler(assistantOpen || (wide && dictionarySelection != null)) {
+        if (wide && dictionarySelection != null) dictionarySelection = null else assistantOpen = false
+    }
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -278,8 +281,8 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
                 },
                 actions = {
                     if ((document?.sections?.size ?: 0) > 1) TextButton(onClick = { chapterPicker = true }) { Text("目录") }
-                    TextButton(onClick = { notesOpen = !notesOpen; assistantOpen = false }) { Text("本篇笔记") }
-                    TextButton(onClick = { assistantOpen = true; notesOpen = false }) {
+                    TextButton(onClick = { notesOpen = !notesOpen; assistantOpen = false; dictionarySelection = null }) { Text("本篇笔记") }
+                    TextButton(onClick = { assistantOpen = true; notesOpen = false; dictionarySelection = null }) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("AI 助手")
@@ -309,6 +312,12 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
                         }
                     }
                     HorizontalDivider()
+                    BoxWithConstraints(
+                        Modifier.weight(1f).fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .verticalScroll(scroll)
+                            .padding(horizontal = 42.dp, vertical = 28.dp),
+                    ) {
                     AndroidView(
                         factory = { viewContext ->
                             object : TextView(viewContext) {
@@ -351,7 +360,11 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
                                         if (item.itemId !in ENGLISH_STUDY_ACTION..ENGLISH_STUDY_ACTION + 5) return false
                                         if (item.itemId == ENGLISH_STUDY_ACTION + 5) {
                                             val quote = passage.selection
-                                            if (quote.isNotBlank()) dictionarySelection = source(quote) to passage
+                                            if (quote.isNotBlank()) {
+                                                dictionarySelection = source(quote) to passage
+                                                assistantOpen = false
+                                                notesOpen = false
+                                            }
                                             mode.finish()
                                             return true
                                         }
@@ -403,11 +416,9 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
                                 }
                             }
                         },
-                        modifier = Modifier.weight(1f).fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surface)
-                            .verticalScroll(scroll)
-                            .padding(horizontal = 42.dp, vertical = 28.dp),
+                        modifier = Modifier.width(maxWidth),
                     )
+                    }
                     AnimatedVisibility(selection.isNotBlank()) {
                         Card(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -424,7 +435,11 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
                                         Text("问 AI")
                                     }
                                     if (dictionaryStudyTerm(selection) != null) {
-                                        TextButton(onClick = { dictionarySelection = source(selection) to passage }) {
+                                        TextButton(onClick = {
+                                            dictionarySelection = source(selection) to passage
+                                            assistantOpen = false
+                                            notesOpen = false
+                                        }) {
                                             Text(stringResource(R.string.study_dictionary_find))
                                         }
                                     }
@@ -453,6 +468,22 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
                             sourceAnswerScope = "document:$material",
                             vocabularySource = source(selection).takeIf { sourceOffset >= 0 && selection.isNotBlank() },
                             onOpenExcerpt = ::openExcerpt)
+                  }
+                  if (wide) dictionarySelection?.let { (selected, selectedPassage) ->
+                      Column(Modifier.width(432.dp)) {
+                          com.xnotes.english.EnglishDictionaryDialog(
+                              dictionaryStudyTerm(selected.quote).orEmpty(),
+                              selected.quote,
+                              selected,
+                              onDismiss = { dictionarySelection = null },
+                              passage = selectedPassage,
+                              inlineWide = true,
+                              onSave = { entry, quote ->
+                                  openEnglishNote(context, document?.title ?: name, quote, entry.noteMarkdown(),
+                                      linkedSource = selected.takeIf { quote.isNotBlank() })
+                              },
+                          )
+                      }
                   }
                 }
             }
@@ -494,7 +525,7 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
         },
     )
 
-    dictionarySelection?.let { (selected, selectedPassage) ->
+    if (!wide) dictionarySelection?.let { (selected, selectedPassage) ->
         EnglishDictionaryDialog(dictionaryStudyTerm(selected.quote).orEmpty(), selected.quote, selected,
             onDismiss = { dictionarySelection = null },
             passage = selectedPassage,

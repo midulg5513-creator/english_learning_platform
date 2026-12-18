@@ -34,10 +34,56 @@ class EnglishDictionaryTest {
         val went = EnglishDictionaryEntry("went", "", "", "go 的过去式", "")
         val go = EnglishDictionaryEntry("go", "", "", "去", "")
         val entries = mapOf("went" to went, "go" to go)
-        assertEquals(EnglishDictionaryMatch(went, "go"), findDictionaryMatch("WENT", entries::get))
-        assertEquals(EnglishDictionaryMatch(go), findDictionaryMatch("went", mapOf("go" to go)::get))
-        assertEquals(EnglishDictionaryMatch(went), findDictionaryMatch("went", mapOf("went" to went)::get))
+        assertEquals(EnglishDictionaryMatch(went, "go"), findDictionaryMatch("WENT", lookup = entries::get))
+        assertEquals(EnglishDictionaryMatch(go), findDictionaryMatch("went", lookup = mapOf("go" to go)::get))
+        assertEquals(EnglishDictionaryMatch(went), findDictionaryMatch("went", lookup = mapOf("went" to went)::get))
         assertNull(findDictionaryMatch("went") { null })
+    }
+
+    @Test fun indexedInflectionSupportsForwardAndReverseExchange() {
+        assertEquals(listOf("swam" to "swim", "swum" to "swim"),
+            dictionaryFormPairs("swim", "p:swam/d:swum"))
+        assertEquals(listOf("swam" to "swim"), dictionaryFormPairs("swam", "0:swim/1:p"))
+        val swim = EnglishDictionaryEntry("swim", "", "", "游泳", "")
+        assertEquals(EnglishDictionaryMatch(swim),
+            findDictionaryMatch("swum", { listOf("swim") }) { if (it == "swim") swim else null })
+    }
+
+    @Test fun exactEntryWinsOverIndexedAndHeuristicForms() {
+        val studies = EnglishDictionaryEntry("studies", "", "", "研究", "")
+        val study = EnglishDictionaryEntry("study", "", "", "学习", "")
+        val entries = mapOf("studies" to studies, "study" to study)
+        assertEquals(EnglishDictionaryMatch(studies, "study"),
+            findDictionaryMatch("studies", { listOf("study", "study", "missing") }, entries::get))
+        assertEquals(EnglishDictionaryMatch(study),
+            findDictionaryMatch("studies", lookup = mapOf("study" to study)::get))
+        assertNull(findDictionaryMatch("  ", lookup = entries::get))
+    }
+
+    @Test fun malformedOrUnsupportedFormsAreIgnored() {
+        assertEquals(listOf("went" to "go", "goes" to "go"), dictionaryFormPairs("go",
+            "p:went/d:go/x:unknown/i:two\nlines/s:123/3:goes!/broken"))
+        assertEquals(emptyList<Pair<String, String>>(), dictionaryFormPairs("go", ""))
+        assertEquals(listOf("turns out"), dictionaryLookupCandidates("turns out"))
+    }
+
+    @Test fun decodesBomHeaderAndSkipsEmptyDefinitions() {
+        val csv = DictionaryCsvReader("\uFEFFword,translation,exchange\nSwim,游泳,p:swam/d:swum\nblank,,\n".reader())
+        val columns = DictionaryCsvColumns.fromHeader(checkNotNull(csv.readRow()))
+        val row = checkNotNull(csv.readRow())
+        assertEquals("swim", columns.decode(row)?.word)
+        assertEquals(2, columns.exchange)
+        assertNull(columns.decode(checkNotNull(csv.readRow())))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsCsvWithoutDefinitions() {
+        DictionaryCsvColumns.fromHeader(listOf("word", "phonetic"))
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun rejectsTrailingTextAfterQuotedField() {
+        DictionaryCsvReader("word,\"quoted\"unexpected".reader()).readRow()
     }
 
     @Test(expected = IllegalStateException::class)

@@ -1247,4 +1247,20 @@
     <string name="toolbar_size_compact">Compact</string>
     <string name="toolbar_size_regular">Regular</string>
     <string name="toolbar_size_comfortable">Comfortable</string>
+    <string name="study_dictionary_options">Dictionary options</string>
+    <string name="study_dictionary_pronounce">Pronounce</string>
+    <string name="study_dictionary_voice_unavailable">English voice unavailable. Check your device’s text-to-speech settings.</string>
+    <string name="study_dictionary_example">Source sentence</string>
+    <string name="study_dictionary_selected_text">Selected text</string>
+    <string name="study_dictionary_english">English definition</string>
+    <string name="study_dictionary_review">Add to review</string>
+    <string name="study_dictionary_added">Added to review</string>
+    <string name="study_dictionary_already_saved">Already in review</string>
+    <string name="study_dictionary_save_failed">Could not save this word</string>
+    <string name="study_dictionary_manage">Manage dictionaries</string>
+    <string name="study_dictionary_custom_pack">Custom dictionary</string>
+    <string name="study_dictionary_legacy_pack">Previously imported dictionary</string>
+    <string name="study_dictionary_bundled">ECDICT offline dictionary · %,d entries</string>
+    <string name="study_dictionary_import_progress">Importing… %,d entries processed</string>
+    <string name="study_dictionary_delete_pack">Delete dictionary “%1$s”?</string>
 </resources>

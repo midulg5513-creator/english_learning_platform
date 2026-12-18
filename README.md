@@ -70,16 +70,26 @@ Android Keystore. Text-to-speech availability depends on the installed Android s
 
 Select a word or short phrase in a PDF, EPUB or TXT and tap **Look up** to open the
 offline dictionary. The English study assistant also has an **Offline dictionary**
-button. Import a UTF-8 CSV with a `word` column and at least one of
-`translation` or `definition`. The ECDICT CSV column format is supported, including
-optional `phonetic` and `pos` columns. A successful import replaces the previous
-imported dictionary. The app includes a small original English–Chinese starter
-dictionary, and imported entries take priority for the same headword. Lookups and
-saving definitions to notes work offline. Long definitions can be expanded, and
-common irregular forms link to the base entry when available. **Ask AI about this
+button. The app bundles a 25,000-entry offline English–Chinese dictionary built from
+[ECDICT](https://github.com/skywind3000/ECDICT/tree/9c46923fb81a2eb6c264a3a1689562ea7bc56b6a).
+Choose **Manage dictionaries** from the dictionary menu to import a UTF-8 CSV with
+a `word` column and at least one of `translation` or `definition`. Optional columns
+are `phonetic`, `pos`, and ECDICT's `exchange` for inflected forms. Each import
+creates a separate dictionary that you can enable, disable, or delete. The last
+dictionary from older versions appears as **Previously imported dictionary**.
+For duplicate headwords, the newest enabled import takes priority. Lookups and
+saving definitions to notes work offline. Long definitions can be expanded and
+indexed word forms link to the base entry when available. The bundled database
+is generated with `python tools/build_study_dictionary.py ecdict.csv study-dictionary-ecdict-v1.db`
+and ships with the upstream license. **Ask AI about this
 term** sends the term and any saved English learning preference to the configured
 provider when tapped. The **in context** action also sends nearby source text,
 up to 800 characters on each side of the selected text.
+
+Run `python -m unittest discover -s tools -p "test_*.py" -v` to check the bundled
+dictionary and its reproducible database builder offline.
+After building the debug APK, `python tools/package_test_release.py` creates a test
+archive with the APK, license, and [offline verification record](docs/offline-dictionary-verification.md).
 
 **Ask this document** searches the current PDF text layer, paged note text, or EPUB/TXT text on-device.
 For a question in a different language from the source, enter optional keywords from the original text.

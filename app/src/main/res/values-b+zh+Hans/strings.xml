@@ -974,4 +974,20 @@
     <string name="pref_show_folder_counts">在文件夹上显示项目数</string>
     <string name="pref_show_extensions">显示文件扩展名（.xnote、.xcanvas）</string>
     <string name="pref_dates">日期</string>
+    <string name="study_dictionary_options">词典选项</string>
+    <string name="study_dictionary_pronounce">朗读发音</string>
+    <string name="study_dictionary_voice_unavailable">英语语音不可用，请检查平板的文字转语音设置。</string>
+    <string name="study_dictionary_example">原文例句</string>
+    <string name="study_dictionary_selected_text">选中的原文</string>
+    <string name="study_dictionary_english">英文释义</string>
+    <string name="study_dictionary_review">加入复习</string>
+    <string name="study_dictionary_added">已加入复习</string>
+    <string name="study_dictionary_already_saved">已经在复习列表中</string>
+    <string name="study_dictionary_save_failed">无法保存该词条</string>
+    <string name="study_dictionary_manage">词库管理</string>
+    <string name="study_dictionary_custom_pack">自定义词库</string>
+    <string name="study_dictionary_legacy_pack">旧版导入词库</string>
+    <string name="study_dictionary_bundled">内置 ECDICT · %,d 条词条</string>
+    <string name="study_dictionary_import_progress">正在导入，已处理 %,d 条</string>
+    <string name="study_dictionary_delete_pack">删除词库「%1$s」？</string>
 </resources>

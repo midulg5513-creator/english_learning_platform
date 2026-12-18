@@ -415,6 +415,12 @@ private fun EditorScreen(
             replacingStudyImageFor = null
         }
     }
+    LaunchedEffect(dictionarySource) {
+        if (dictionarySource != null) {
+            repeat(2) { androidx.compose.runtime.withFrameNanos { } }
+            editor.active.clearPdfTextSelection()
+        }
+    }
     var showShareChooser by remember { mutableStateOf(false) }
     var guardAction by remember { mutableStateOf<GuardRequest?>(null) }
     var pendingAfterSave by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -1375,7 +1381,12 @@ private fun EditorScreen(
                 englishSource = source
                 englishPassage = passage
                 when (action) {
-                    "dictionary" -> dictionarySource = source
+                    "dictionary" -> {
+                        dictionarySource = source
+                        active.clearPdfTextSelection()
+                        englishStudyOpen = false
+                        englishNotes = false
+                    }
                     "note" -> openEnglishNote(context, displayNameOf(resolver, Uri.parse(source.uri)) ?: "PDF", passage.selection, "", linkedSource = source)
                     "listen" -> englishListening = true
                     else -> {
@@ -1417,6 +1428,24 @@ private fun EditorScreen(
                         active.armStudyCapture()
                     },
                 )
+            }
+            if (wideStudy && pdfUri != null) dictionarySource?.let { selected ->
+                Column(Modifier.width(360.dp).fillMaxHeight()) {
+                    com.xnotes.english.EnglishDictionaryDialog(
+                        com.xnotes.english.dictionaryStudyTerm(selected.quote).orEmpty(),
+                        selected.quote,
+                        selected,
+                        onDismiss = { dictionarySource = null },
+                        passage = englishPassage,
+                        inlineWide = true,
+                        onSave = { entry, quote ->
+                            runCatching {
+                                openEnglishNote(context, displayNameOf(resolver, Uri.parse(selected.uri)) ?: "PDF", quote,
+                                    entry.noteMarkdown(), linkedSource = selected.takeIf { quote.isNotBlank() })
+                            }.onFailure { editor.say("无法保存学习笔记。") }
+                        },
+                    )
+                }
             }
             }
             if (!wideStudy && pdfUri != null && englishNotes) androidx.compose.material3.ModalBottomSheet(onDismissRequest = { englishNotes = false }) {
@@ -1568,9 +1597,12 @@ private fun EditorScreen(
     }
     if (showSaving && saving) SavingDialog()
 
-    BackHandler(enabled = showStudySidebar) {
-        englishStudyOpen = false
-        studyImage = null
+    BackHandler(enabled = showStudySidebar || (wideStudy && dictionarySource != null)) {
+        if (wideStudy && dictionarySource != null) dictionarySource = null
+        else {
+            englishStudyOpen = false
+            studyImage = null
+        }
     }
     if (studyVisible && !showStudySidebar) EnglishStudySheet(
         passageText = englishPassage.selection,
@@ -1612,7 +1644,7 @@ private fun EditorScreen(
             }.onFailure { editor.message = it.message ?: "无法保存英语笔记" }
         },
     )
-    dictionarySource?.let { selected ->
+    if (!(studyEditorOpen && wideStudy)) dictionarySource?.let { selected ->
         com.xnotes.english.EnglishDictionaryDialog(
             com.xnotes.english.dictionaryStudyTerm(selected.quote).orEmpty(), selected.quote, selected,
             onDismiss = { dictionarySource = null },
