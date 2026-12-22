@@ -13,11 +13,14 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import java.text.BreakIterator
 import java.util.Locale
+import org.json.JSONObject
 
 @Composable
 internal fun EnglishListeningDialog(text: String, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val memory = remember(context) { StudyMemoryStore(context) }
+    val listeningMaterial = remember(text) { "listening:" + text.hashCode() }
     val sentences = remember(text) {
         val iterator = BreakIterator.getSentenceInstance(Locale.ENGLISH).apply { setText(text) }
         buildList {
@@ -104,7 +107,12 @@ internal fun EnglishListeningDialog(text: String, onClose: () -> Unit) {
                 }
                 if (dictation) {
                     OutlinedTextField(answer, { answer = it }, label = { Text("听写答案") })
-                    TextButton(enabled = answer.isNotBlank(), onClick = { reveal = true }) { Text("显示原句") }
+                    TextButton(enabled = answer.isNotBlank(), onClick = {
+                        reveal = true
+                        val session = memory.upsertSession(listeningMaterial, sentences.getOrNull(index).orEmpty(), StudyTask.REVIEW_EXERCISE.name)
+                        memory.addRecord(session, listeningMaterial, "dictation", JSONObject()
+                            .put("sentence", sentences.getOrNull(index).orEmpty()).put("answer", answer).toString())
+                    }) { Text("显示原句") }
                 }
                 TextButton(enabled = text.isNotBlank() && !quizLoading, onClick = {
                     quizLoading = true
@@ -127,7 +135,12 @@ internal fun EnglishListeningDialog(text: String, onClose: () -> Unit) {
                     Text(question)
                     OutlinedTextField(quizResponse, { quizResponse = it }, label = { Text("你的答案") })
                     if (quizSubmitted) Text(solution)
-                    else TextButton(enabled = quizResponse.isNotBlank(), onClick = { quizSubmitted = true }) { Text("查看解析") }
+                    else TextButton(enabled = quizResponse.isNotBlank(), onClick = {
+                        quizSubmitted = true
+                        val session = memory.upsertSession(listeningMaterial, "reading", StudyTask.REVIEW_EXERCISE.name)
+                        memory.addRecord(session, listeningMaterial, "exercise", JSONObject()
+                            .put("question", question).put("answer", quizResponse).put("solution", solution).toString())
+                    }) { Text("查看解析") }
                 }
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             }

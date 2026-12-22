@@ -58,6 +58,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import com.xnotes.R
+import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -432,6 +433,7 @@ fun EnglishStudySheet(
             confirmButton = {
                 TextButton(onClick = {
                     library.saveLearningPreference(value)
+                    memory.saveProfile("learning_preference", value)
                     preferenceOpen = false
                 }) { Text("保存") }
             },
@@ -457,7 +459,14 @@ fun EnglishStudySheet(
             onDismissRequest = { pendingSave = null },
             title = { Text("确认保存笔记") },
             text = { Text("将当前回答和原文保存到学习笔记。") },
-            confirmButton = { TextButton(onClick = { pendingSave = null; onSaveAnswer(quote, answer) }) { Text("保存") } },
+            confirmButton = { TextButton(onClick = {
+                pendingSave = null
+                val memorySession = memory.upsertSession(sourceAnswerScope, topic, StudyTask.NOTE_ORGANIZATION.name, goal)
+                memory.addRecord(memorySession, sourceAnswerScope,
+                    if (quote.trim().matches(Regex(".*[.!?。！？].*"))) "sentence_card" else "note", JSONObject()
+                    .put("quote", quote).put("answer", answer).toString())
+                onSaveAnswer(quote, answer)
+            }) { Text("保存") } },
             dismissButton = { TextButton(onClick = { pendingSave = null }) { Text("取消") } },
         )
     }

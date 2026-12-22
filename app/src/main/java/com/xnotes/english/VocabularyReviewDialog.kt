@@ -16,11 +16,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 @Composable
 internal fun VocabularyReviewDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val memory = remember(context) { StudyMemoryStore(context) }
     var card by remember { mutableStateOf<VocabularyCard?>(null) }
     var busy by remember { mutableStateOf(true) }
     var failure by remember { mutableStateOf(false) }
@@ -37,6 +39,12 @@ internal fun VocabularyReviewDialog(onDismiss: () -> Unit) {
                     if (previous != null) it.review(previous, remembered, savedNote)
                     it.next()
                 }
+            }
+            if (previous != null) previous.source?.let { source ->
+                val materialId = EnglishLibrary(context).material(source.uri)
+                val sessionId = memory.upsertSession(materialId, previous.word, StudyTask.REVIEW_EXERCISE.name)
+                memory.addRecord(sessionId, materialId, "review", JSONObject()
+                    .put("word", previous.word).put("remembered", remembered).put("note", savedNote).toString())
             }
             revealed = false
             note = card?.note.orEmpty()

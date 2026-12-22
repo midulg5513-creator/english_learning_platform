@@ -74,6 +74,7 @@ import android.provider.OpenableColumns
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import org.json.JSONObject
 
 @Composable
 internal fun EnglishDictionaryDialog(
@@ -110,6 +111,7 @@ internal fun EnglishDictionaryDialog(
     var confirmCard by remember { mutableStateOf(false) }
     var cardMessage by remember(entry) { mutableStateOf("") }
     val assistant = remember { EnglishStudyAi() }
+    val memory = remember(context) { StudyMemoryStore(context) }
     var aiBusy by remember { mutableStateOf(false) }
     var aiAnswer by remember(searched, importVersion) { mutableStateOf<EnglishAiAnswer?>(null) }
     var aiError by remember(searched, importVersion) { mutableStateOf(false) }
@@ -130,6 +132,13 @@ internal fun EnglishDictionaryDialog(
                 }
                 cardMessage = if (added) context.getString(R.string.study_dictionary_added)
                 else context.getString(R.string.study_dictionary_already_saved)
+                if (added && source != null) {
+                    val materialId = EnglishLibrary(context).material(source.uri)
+                    val sessionId = memory.upsertSession(materialId, selectedQuote, StudyTask.WORD_LOOKUP.name)
+                    memory.addRecord(sessionId, materialId, "vocabulary_card",
+                        JSONObject().put("word", savedEntry.word).put("quote", selectedQuote)
+                            .put("example", example).toString())
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
