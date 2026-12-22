@@ -164,7 +164,10 @@ fun EnglishStudySheet(
                 val route = StudyAgentRouter.route(task, dictionaryMatch != null)
                 routeStatus = route.label
                 if (route.useModel) StudyAgentDebug.modelCall(task)
-                val memorySession = memory.upsertSession(sourceAnswerScope, topic, task.name, goal)
+                val summary = previous.takeLast(4).joinToString("\n") { turn ->
+                    "${turn.question.label}: ${turn.answer.plainText.take(500)}"
+                }.take(4000)
+                val memorySession = memory.upsertSession(sourceAnswerScope, topic, task.name, goal, summary)
                 if (dictionaryMatch != null && !generalNotes && !hasImage) {
                     val entry = dictionaryMatch.entry
                     val answer = EnglishAiAnswer(listOf(EnglishAiSection("离线词典", listOf(
