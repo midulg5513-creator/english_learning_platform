@@ -63,6 +63,16 @@ class EnglishStudyTest {
             .onSuccess { error("remote HTTP endpoint should be rejected") }
     }
 
+    @Test fun toolRegistryAllowsReadsAndRequiresConfirmationForWrites() {
+        val registry = StudyToolRegistry.default()
+        assertEquals(StudyToolAccess.READ_ONLY, registry.definition("lookup_dictionary")?.access)
+        assertTrue(registry.canInvoke("lookup_dictionary", org.json.JSONObject().put("term", "garden")))
+        assertTrue(!registry.canInvoke("save_note", org.json.JSONObject().put("text", "note")))
+        assertTrue(registry.canInvoke("save_note", org.json.JSONObject().put("text", "note"), confirmed = true))
+        assertTrue(!registry.canInvoke("missing_tool", org.json.JSONObject()))
+        assertTrue(!registry.canInvoke("lookup_dictionary", org.json.JSONObject().put("path", "file://private")))
+    }
+
     @Test fun movedCitationRequiresAnExactAndUnambiguousMatch() {
         assertEquals(8, relocateStudyQuote("Preface\nA garden.", "A garden.", 0))
         assertEquals(11, relocateStudyQuote("A garden.  A garden.", "A garden.", 11))

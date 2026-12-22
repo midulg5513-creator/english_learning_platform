@@ -79,6 +79,7 @@ fun EnglishStudySheet(
     sourceAnswerScope: String = session,
     contextLabel: String = "",
     contextLocation: String = "",
+    onOpenListening: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val preferences = remember(context) { EnglishAiPreferences(context) }
@@ -87,6 +88,7 @@ fun EnglishStudySheet(
     var settings by remember { mutableStateOf(preferences.read()) }
     val library = remember(context) { EnglishLibrary(context) }
     val memory = remember(context) { StudyMemoryStore(context) }
+    val toolRegistry = remember { StudyToolRegistry.default() }
     var topic by remember(session) { mutableStateOf(library.activeTopic(session)) }
     var turns by remember(session) { mutableStateOf(library.turns(topic)) }
     val conversationScroll = rememberLazyListState()
@@ -159,7 +161,9 @@ fun EnglishStudySheet(
         scope.launch {
             try {
                 val dictionaryMatch = if (task == StudyTask.WORD_LOOKUP) withContext(Dispatchers.IO) {
-                    EnglishDictionary(context).lookup(prompt.text.trim())
+                    val args = JSONObject().put("term", prompt.text.trim())
+                    if (!toolRegistry.canInvoke("lookup_dictionary", args)) null
+                    else EnglishDictionary(context).lookup(prompt.text.trim())
                 } else null
                 val route = StudyAgentRouter.route(task, dictionaryMatch != null)
                 routeStatus = route.label
@@ -335,6 +339,9 @@ fun EnglishStudySheet(
                     }
                     TextButton(onClick = { reviewOpen = true }) { Text("复习词汇") }
                     if (!generalNotes) TextButton(onClick = { preferenceOpen = true }) { Text("学习偏好") }
+                }
+                if (passageText.isNotBlank()) onOpenListening?.let { open ->
+                    TextButton(enabled = !busy, onClick = open) { Text("朗读与练习") }
                 }
                 if (passageText.isNotBlank()) OutlinedButton(onClick = { ask(if (generalNotes) "总结笔记选文" else "自动讲解") }, enabled = !busy) {
                     Text(if (generalNotes) "总结选文" else "AI 讲解")

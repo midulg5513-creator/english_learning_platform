@@ -496,6 +496,7 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
                             sourceAnswerScope = "document:$material",
                             contextLabel = document?.title ?: name,
                             contextLocation = if (sourceOffset >= 0) "正文位置 ${sourceOffset}" else "",
+                            onOpenListening = { listening = true },
                             vocabularySource = source(selection).takeIf { sourceOffset >= 0 && selection.isNotBlank() },
                             onOpenExcerpt = ::openExcerpt)
                   }
@@ -546,6 +547,7 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
         sourceAnswerScope = "document:$material",
         contextLabel = document?.title ?: name,
         contextLocation = if (sourceOffset >= 0) "正文位置 ${sourceOffset}" else "",
+        onOpenListening = { listening = true },
         vocabularySource = source(selection).takeIf { sourceOffset >= 0 && selection.isNotBlank() },
         onOpenExcerpt = ::openExcerpt,
         passage = passage,
