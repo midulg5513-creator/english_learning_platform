@@ -72,15 +72,22 @@ Select a word or short phrase in a PDF, EPUB or TXT and tap **Look up** to open 
 offline dictionary. The English study assistant also has an **Offline dictionary**
 button. The app bundles a 25,000-entry offline English–Chinese dictionary built from
 [ECDICT](https://github.com/skywind3000/ECDICT/tree/9c46923fb81a2eb6c264a3a1689562ea7bc56b6a).
-Choose **Manage dictionaries** from the dictionary menu to import a UTF-8 CSV with
-a `word` column and at least one of `translation` or `definition`. Optional columns
-are `phonetic`, `pos`, and ECDICT's `exchange` for inflected forms. Each import
+Choose **Manage dictionaries** from the dictionary menu to import a UTF-8 CSV or a ZIP
+containing one CSV. The complete 770,611-entry snapshot is distributed as a separate
+open-source data pack so the app download stays smaller. ZIP import streams the CSV
+directly without extracting a second full-size copy. The dictionary card can show
+ECDICT's Collins stars, Oxford 3000 marker, study tags and corpus ranks. ECDICT's
+current snapshot does not provide ready-made example sentences, so any examples
+generated with AI are labelled as AI-created and only requested when tapped.
+A CSV needs a `word` column and at least one of `translation` or `definition`.
+Optional columns include `phonetic`, `pos`, ECDICT's `exchange`, `collins`,
+`oxford`, `tag`, `bnc` and `frq`. Each import
 creates a separate dictionary that you can enable, disable, or delete. The last
 dictionary from older versions appears as **Previously imported dictionary**.
 For duplicate headwords, the newest enabled import takes priority. Lookups and
 saving definitions to notes work offline. Long definitions can be expanded and
 indexed word forms link to the base entry when available. The bundled database
-is generated with `python tools/build_study_dictionary.py ecdict.csv study-dictionary-ecdict-v1.db`
+is generated with `python tools/build_study_dictionary.py ecdict.csv study-dictionary-ecdict-v2.db`
 and ships with the upstream license. **Ask AI about this
 term** sends the term and any saved English learning preference to the configured
 provider when tapped. The **in context** action also sends nearby source text,

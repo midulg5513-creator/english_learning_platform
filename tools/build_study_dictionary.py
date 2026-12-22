@@ -41,14 +41,20 @@ def main():
         db.executescript("""
             CREATE TABLE entries(
                 word TEXT PRIMARY KEY, phonetic TEXT NOT NULL, definition TEXT NOT NULL,
-                translation TEXT NOT NULL, pos TEXT NOT NULL
+                translation TEXT NOT NULL, pos TEXT NOT NULL,
+                collins INTEGER NOT NULL, oxford INTEGER NOT NULL, tags TEXT NOT NULL,
+                bnc INTEGER NOT NULL, frq INTEGER NOT NULL
             ) WITHOUT ROWID;
             CREATE TABLE forms(form TEXT, lemma TEXT, PRIMARY KEY(form, lemma)) WITHOUT ROWID;
         """)
         for word, row in sorted(words.items()):
-            db.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?)", (
+            db.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
                 word, row["phonetic"][:256], row["definition"][:16000].replace(r"\n", "\n"),
                 row["translation"][:16000].replace(r"\n", "\n"), row["pos"][:256],
+                int(row["collins"]) if row["collins"].isdigit() else 0,
+                int(row["oxford"]) if row["oxford"].isdigit() else 0,
+                row["tag"][:512], int(row["bnc"]) if row["bnc"].isdigit() else 0,
+                int(row["frq"]) if row["frq"].isdigit() else 0,
             ))
             for item in row["exchange"].split("/"):
                 kind, _, value = item.partition(":")
@@ -59,7 +65,7 @@ def main():
                     db.execute("INSERT OR IGNORE INTO forms VALUES (?, ?)", (word, form))
                 elif kind in {"p", "d", "i", "3", "s", "r", "t"}:
                     db.execute("INSERT OR IGNORE INTO forms VALUES (?, ?)", (form, word))
-        db.execute("PRAGMA user_version = 1")
+        db.execute("PRAGMA user_version = 2")
     print(f"Generated {len(words):,} entries")
 
 

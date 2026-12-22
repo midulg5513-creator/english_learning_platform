@@ -5,6 +5,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EnglishStudyTest {
+    @Test fun studyRouterClassifiesCommonTasksAndKeepsDictionaryLocal() {
+        assertEquals(StudyTask.WORD_LOOKUP, StudyAgentRouter.classify("自由提问", "running"))
+        assertEquals(StudyTask.PHRASE_EXPLANATION, StudyAgentRouter.classify("短语查询", "in spite of"))
+        assertEquals(StudyTask.SENTENCE_EXPLANATION, StudyAgentRouter.classify("自动讲解", "", "They left."))
+        assertEquals(StudyTask.DOCUMENT_QUESTION, StudyAgentRouter.classify("资料问答", "why", hasDocumentSearch = true))
+        assertEquals(StudyTask.IMAGE_QUESTION, StudyAgentRouter.classify("先给提示", "", hasImage = true))
+        assertEquals(StudyTask.NOTE_ORGANIZATION, StudyAgentRouter.classify("总结笔记选文", "", generalNotes = true))
+        val route = StudyAgentRouter.route(StudyTask.WORD_LOOKUP, localDictionaryHit = true)
+        assertEquals(false, route.useModel)
+        assertEquals("已使用离线词典", route.label)
+    }
+
+    @Test fun unifiedResponseParserSupportsOptionalFieldsAndPlainTextFallback() {
+        val parsed = StudyResponseParser.parse("""```json
+            {"intent":"sentence_explanation","answer":"核心","key_points":["主干"],
+             "sources":[{"id":"doc-1","location":"p.2","quote":"text"}],
+             "next_actions":["保存为笔记"],"confidence":"high"}
+        ```""")
+        assertEquals("sentence_explanation", parsed.intent)
+        assertEquals(listOf("主干"), parsed.keyPoints)
+        assertEquals("doc-1", parsed.sources.single().id)
+        assertEquals(listOf("保存为笔记"), parsed.nextActions)
+        assertEquals("offline answer", StudyResponseParser.parse("offline answer").fallback)
+    }
+
     @Test fun movedCitationRequiresAnExactAndUnambiguousMatch() {
         assertEquals(8, relocateStudyQuote("Preface\nA garden.", "A garden.", 0))
         assertEquals(11, relocateStudyQuote("A garden.  A garden.", "A garden.", 11))

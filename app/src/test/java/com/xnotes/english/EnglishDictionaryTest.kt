@@ -4,6 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class EnglishDictionaryTest {
     @Test fun lookupRecognizesWordsAndShortPhrases() {
@@ -28,6 +32,59 @@ class EnglishDictionaryTest {
         assertEquals("Find \"information\".\r\nLook above.", entry?.definition)
         assertEquals("v.", entry?.partOfSpeech)
         assertNull(reader.readRow())
+    }
+
+    @Test fun decodesEcdictStudyMetadataAndSenses() {
+        val input = """word,definition,translation,pos,collins,oxford,tag,bnc,frq
+chronic,"a. long-lasting\ns. habitual","a. 慢性的\nn. 慢性病患者",,2,1, cet6 ielts ,4016,3654"""
+        val reader = DictionaryCsvReader(input.reader())
+        val columns = DictionaryCsvColumns.fromHeader(checkNotNull(reader.readRow()))
+        val entry = checkNotNull(columns.decode(checkNotNull(reader.readRow())))
+        assertEquals(2, entry.collinsStars)
+        assertEquals(true, entry.oxford3000)
+        assertEquals("cet6 ielts", entry.tags)
+        assertEquals(4016, entry.bncRank)
+        assertEquals(3654, entry.frequencyRank)
+        assertEquals(
+            listOf(
+                DictionarySense("a", "慢性的", "long-lasting"),
+                DictionarySense("n", "慢性病患者", "habitual"),
+            ),
+            dictionarySenses(entry),
+        )
+    }
+
+    @Test fun opensCsvInsideDictionaryZipWithoutExtractingIt() {
+        val bytes = ByteArrayOutputStream().also { output ->
+            ZipOutputStream(output).use { zip ->
+                zip.putNextEntry(ZipEntry("README.txt"))
+                zip.write("Install instructions".toByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("ECDICT.csv"))
+                zip.write("""word,translation,collins
+chronic,慢性的,2""".toByteArray())
+                zip.closeEntry()
+            }
+        }.toByteArray()
+        val csv = dictionaryCsvInput(ByteArrayInputStream(bytes), "Complete dictionary.zip")
+        val reader = DictionaryCsvReader(csv.bufferedReader())
+        val columns = DictionaryCsvColumns.fromHeader(checkNotNull(reader.readRow()))
+        val entry = checkNotNull(columns.decode(checkNotNull(reader.readRow())))
+        assertEquals("chronic", entry.word)
+        assertEquals("慢性的", entry.translation)
+        assertEquals(2, entry.collinsStars)
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun rejectsZipWithoutCsvDictionary() {
+        val bytes = ByteArrayOutputStream().also { output ->
+            ZipOutputStream(output).use { zip ->
+                zip.putNextEntry(ZipEntry("README.txt"))
+                zip.write("no dictionary".toByteArray())
+                zip.closeEntry()
+            }
+        }.toByteArray()
+        dictionaryCsvInput(ByteArrayInputStream(bytes), "not-a-dictionary.zip")
     }
 
     @Test fun exactInflectionOffersBaseFormWithoutReplacingItsDefinition() {

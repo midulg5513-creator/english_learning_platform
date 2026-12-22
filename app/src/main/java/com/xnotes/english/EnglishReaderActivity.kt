@@ -23,7 +23,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.FlowRow
@@ -32,6 +31,7 @@ import com.xnotes.R
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,10 +49,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -195,6 +199,7 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
     val selection = passage.selection
     var assistantOpen by remember(uri) { mutableStateOf(false) }
     var dictionarySelection by remember(uri) { mutableStateOf<Pair<StudySource, EnglishPassage>?>(null) }
+    var selectionActionsOpen by remember { mutableStateOf(false) }
     var saveConfirm by remember { mutableStateOf(false) }
 
     val readAloud: () -> Unit = { listening = true }
@@ -312,11 +317,12 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
                         }
                     }
                     HorizontalDivider()
-                    BoxWithConstraints(
+                    Box(
                         Modifier.weight(1f).fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surface)
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
                             .verticalScroll(scroll)
                             .padding(horizontal = 42.dp, vertical = 28.dp),
+                        contentAlignment = Alignment.TopCenter,
                     ) {
                     AndroidView(
                         factory = { viewContext ->
@@ -379,7 +385,11 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
                                         }
                                         mode.finish()
                                         if (passage.selection.isNotBlank()) when (item.itemId) {
-                                            ENGLISH_STUDY_ACTION -> assistantOpen = true
+                                            ENGLISH_STUDY_ACTION -> {
+                                                assistantOpen = true
+                                                notesOpen = false
+                                                dictionarySelection = null
+                                            }
                                             ENGLISH_STUDY_ACTION + 1 -> saveConfirm = true
                                             ENGLISH_STUDY_ACTION + 2 -> readAloud()
                                         }
@@ -416,7 +426,7 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
                                 }
                             }
                         },
-                        modifier = Modifier.width(maxWidth),
+                        modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
                     )
                     }
                     AnimatedVisibility(selection.isNotBlank()) {
@@ -429,7 +439,11 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
                                     TextButton(onClick = { expandSelection(true) }) { Text("选段") }
                                 }
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = { assistantOpen = true }) {
+                                    Button(onClick = {
+                                        assistantOpen = true
+                                        notesOpen = false
+                                        dictionarySelection = null
+                                    }) {
                                         Icon(Icons.Default.AutoAwesome, null, Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text("问 AI")
@@ -448,10 +462,24 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
                                         Spacer(Modifier.width(6.dp))
                                         Text("做笔记")
                                     }
-                                    TextButton(onClick = readAloud) { Text("朗读") }
-                                    IconButton(onClick = {
-                                        passage = EnglishPassage("")
-                                    }) { Icon(Icons.Default.Close, contentDescription = "清除选区") }
+                                    Box {
+                                        IconButton(onClick = { selectionActionsOpen = true }) {
+                                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.study_reader_more_actions))
+                                        }
+                                        DropdownMenu(
+                                            expanded = selectionActionsOpen,
+                                            onDismissRequest = { selectionActionsOpen = false },
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.study_reader_read_selection)) },
+                                                onClick = { selectionActionsOpen = false; readAloud() },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.study_reader_clear_selection)) },
+                                                onClick = { selectionActionsOpen = false; passage = EnglishPassage("") },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -460,7 +488,7 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
                   if (wide && notesOpen && !assistantOpen) Column(Modifier.width(320.dp).padding(16.dp)) {
                       StudyNotesPanel(library.notes(material)) { openStudyDocument(context, it.uri) }
                   }
-                  if (wide && assistantOpen) Column(Modifier.width(360.dp).padding(12.dp)) {
+                  if (wide && assistantOpen) Column(Modifier.width(360.dp).fillMaxHeight().padding(12.dp)) {
                       EnglishStudySheet(selection, { assistantOpen = false }, { quote, answer ->
                           saveNote(quote, answer)
                         }, passage, library.session(source(selection)), inline = true,

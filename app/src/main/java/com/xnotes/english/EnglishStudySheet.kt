@@ -1,12 +1,15 @@
 package com.xnotes.english
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,9 +20,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -103,6 +109,8 @@ fun EnglishStudySheet(
     var goal by remember(session) { mutableStateOf(library.goal(topic)) }
     var recognizing by remember(imageFile) { mutableStateOf(false) }
     var retry by remember(session) { mutableStateOf<Pair<String, String>?>(null) }
+    var routeStatus by remember(session) { mutableStateOf("") }
+    var conversationMenuOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(imageFile) {
         val file = imageFile ?: return@LaunchedEffect
@@ -135,12 +143,31 @@ fun EnglishStudySheet(
             return
         }
         val prompt = EnglishQuestion(if (hasImage && kind == "自由提问") "题目追问" else kind, text.trim())
+        val task = StudyAgentRouter.classify(prompt.kind, prompt.text, material.selection, hasImage,
+            hasDocumentSearch = searchDocument != null, generalNotes = generalNotes)
         val previous = turns
         busy = true
         message = ""
         retry = null
         scope.launch {
             try {
+                val dictionaryMatch = if (task == StudyTask.WORD_LOOKUP) withContext(Dispatchers.IO) {
+                    EnglishDictionary(context).lookup(prompt.text.trim())
+                } else null
+                val route = StudyAgentRouter.route(task, dictionaryMatch != null)
+                routeStatus = route.label
+                android.util.Log.d("StudyAgentRouter", "task=${route.task} local=${dictionaryMatch != null} model=${route.useModel}")
+                if (dictionaryMatch != null && !generalNotes && !hasImage) {
+                    val entry = dictionaryMatch.entry
+                    val answer = EnglishAiAnswer(listOf(EnglishAiSection("离线词典", listOf(
+                        listOf(entry.partOfSpeech, entry.phonetic).filter(String::isNotBlank).joinToString(" · "),
+                        entry.translation, entry.definition,
+                    ).filter(String::isNotBlank))))
+                    turns = (previous + EnglishAiTurn(prompt, answer)).takeLast(STUDY_STORED_TURNS)
+                    library.saveTurns(topic, turns)
+                    if (kind == "自由提问" && question.trim() == prompt.text) question = ""
+                    return@launch
+                }
                 val answer = assistant.answer(
                     if (attachment != null) visionSettings else settings,
                     material,
@@ -167,7 +194,10 @@ fun EnglishStudySheet(
 
     val content: @Composable () -> Unit = {
         Column(
-            Modifier.fillMaxWidth().heightIn(max = 760.dp).padding(horizontal = 20.dp),
+            Modifier.fillMaxWidth()
+                .then(if (inline) Modifier.fillMaxHeight() else Modifier.heightIn(max = 760.dp))
+                .imePadding()
+                .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -180,15 +210,30 @@ fun EnglishStudySheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                TextButton(enabled = turns.isNotEmpty() && !busy, onClick = {
-                    turns = emptyList()
-                    library.saveTurns(topic, turns)
-                    goal = ""
-                    library.saveGoal(topic, goal)
-                }) { Text("清空") }
-                if (inline) TextButton(onClick = onDismiss) { Text("关闭") }
+                if (inline) TextButton(onClick = onDismiss) { Text(stringResource(R.string.study_ai_close)) }
                 IconButton(onClick = { settingsOpen = true }) {
-                    Icon(Icons.Default.Settings, contentDescription = "AI 设置")
+                    Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.study_ai_settings))
+                }
+                Box {
+                    IconButton(onClick = { conversationMenuOpen = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.study_ai_more_actions))
+                    }
+                    DropdownMenu(
+                        expanded = conversationMenuOpen,
+                        onDismissRequest = { conversationMenuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.study_ai_clear_conversation)) },
+                            enabled = turns.isNotEmpty() && !busy,
+                            onClick = {
+                                conversationMenuOpen = false
+                                turns = emptyList()
+                                library.saveTurns(topic, turns)
+                                goal = ""
+                                library.saveGoal(topic, goal)
+                            },
+                        )
+                    }
                 }
             }
             if (imageFile != null) {
@@ -263,7 +308,9 @@ fun EnglishStudySheet(
             }
             HorizontalDivider()
             LazyColumn(
-                Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 390.dp),
+                Modifier.fillMaxWidth()
+                    .weight(1f, fill = inline)
+                    .then(if (inline) Modifier else Modifier.heightIn(max = 390.dp)),
                 state = conversationScroll,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -307,6 +354,8 @@ fun EnglishStudySheet(
                     if (question.isNotBlank()) ask("自由提问", question)
                 }),
             )
+            if (routeStatus.isNotBlank()) Text(routeStatus, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Button(onClick = { ask("自由提问", question) },
                     enabled = question.isNotBlank() && !busy) { Text("发送") }
@@ -314,7 +363,11 @@ fun EnglishStudySheet(
             Spacer(Modifier.height(12.dp))
         }
     }
-    if (inline) content() else ModalBottomSheet(onDismissRequest = onDismiss) { content() }
+    if (inline) {
+        Surface(Modifier.fillMaxWidth().fillMaxHeight(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            content()
+        }
+    } else ModalBottomSheet(onDismissRequest = onDismiss) { content() }
 
     if (sourcesOpen && searchDocument != null) androidx.compose.runtime.key(sourceAnswerScope) {
         StudySourcesDialog(

@@ -218,6 +218,24 @@ class EnglishStudyAi {
         }
 
     internal fun parseEnglishAnswer(response: String): EnglishAiAnswer {
+        val unified = StudyResponseParser.parse(response)
+        val isUnified = response.contains("\"answer\"") || response.contains("\"intent\"") ||
+            response.contains("\"next_actions\"") || response.contains("\"confidence\"")
+        if (isUnified && (unified.answer.isNotBlank() || unified.sources.isNotEmpty() || unified.nextActions.isNotEmpty())) {
+            val sections = listOf(
+                "AI 回答" to unified.answer,
+                "中文译文" to unified.translation,
+                "要点" to unified.keyPoints,
+                "词汇与搭配" to unified.vocabulary,
+                "句法解析" to unified.grammar,
+                "例句" to unified.examples,
+            ).flatMap { (title, value) -> when (value) {
+                is String -> listOfNotNull(value.takeIf(String::isNotBlank)?.let { EnglishAiSection(title, listOf(it)) })
+                is List<*> -> listOfNotNull(value.filterIsInstance<String>().takeIf(List<String>::isNotEmpty)?.let { EnglishAiSection(title, it) })
+                else -> emptyList()
+            } }
+            return EnglishAiAnswer(sections, if (sections.isEmpty()) response.trim() else "")
+        }
         val trimmed = response.trim()
         val fence = "\u0060\u0060\u0060"
         val json = if (trimmed.startsWith(fence) && trimmed.endsWith(fence)) {

@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
@@ -36,6 +37,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -110,26 +112,41 @@ internal fun EnglishDictionaryDialog(
     var aiBusy by remember { mutableStateOf(false) }
     var aiAnswer by remember(searched, importVersion) { mutableStateOf<EnglishAiAnswer?>(null) }
     var aiError by remember(searched, importVersion) { mutableStateOf(false) }
+    var aiRequestMode by remember(searched, importVersion) { mutableStateOf("explain") }
+    var customQuestion by remember(searched) { mutableStateOf("") }
+    var customQuestionOpen by remember(searched) { mutableStateOf(false) }
     val selectedQuote = quote.takeIf { useSource }.orEmpty()
-    val requestAi = {
+    fun requestAi(mode: String) {
         if (!aiBusy) {
             val lookup = searched
+            val ownQuestion = customQuestion.trim()
+            if (mode == "custom" && ownQuestion.isBlank()) return
             aiBusy = true
             aiError = false
+            aiRequestMode = mode
             scope.launch {
                 try {
+                    val question = when (mode) {
+                        "examples" -> EnglishQuestion(
+                            "生成例句",
+                            "请用单词 $lookup 生成两条例句并分别提供中文翻译。明确标注为 AI 自拟例句。",
+                        )
+                        "custom" -> EnglishQuestion("自由提问", ownQuestion)
+                        else -> EnglishQuestion(
+                            "词汇查询",
+                            if (selectedQuote.isNotBlank() &&
+                                dictionaryStudyTerm(passage.selection) != normalizeDictionaryTerm(lookup)
+                            ) "说明 $lookup 和选文中词形的关系，并解释在该句中的含义。" else "",
+                        )
+                    }
                     aiAnswer = assistant.answer(
                         EnglishAiPreferences(context).read(),
                         if (selectedQuote.isNotBlank()) passage else EnglishPassage(lookup),
-                        EnglishQuestion(
-                            "词汇查询",
-                            text = if (selectedQuote.isNotBlank() &&
-                                dictionaryStudyTerm(passage.selection) != normalizeDictionaryTerm(lookup)
-                            ) "说明 $lookup 和选文中词形的关系，并解释在该句中的含义。" else "",
-                        ),
+                        question,
                         emptyList(),
                         learningPreference = EnglishLibrary(context).learningPreference(),
                     )
+                    if (mode == "custom" && ownQuestion == customQuestion.trim()) customQuestion = ""
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -162,7 +179,8 @@ internal fun EnglishDictionaryDialog(
                             ?.take(120)?.takeIf(String::isNotBlank)
                             ?: context.getString(R.string.study_dictionary_custom_pack)
                         val input = context.contentResolver.openInputStream(uri) ?: error("无法读取词库文件")
-                        dictionary.importCsv(input, name) { importProgress.value = it }
+                        val csvInput = dictionaryCsvInput(input, name)
+                        dictionary.importCsv(csvInput, name.substringBeforeLast('.')) { importProgress.value = it }
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -340,6 +358,7 @@ internal fun EnglishDictionaryDialog(
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     val details = listOf(result.phonetic, result.partOfSpeech).filter(String::isNotBlank)
                     if (details.isNotEmpty()) Text(details.joinToString("  ·  "), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    DictionaryMetadata(result)
                     if (result.word != normalizeDictionaryTerm(searched)) {
                         Text(stringResource(R.string.study_dictionary_matching_form, searched),
                             style = MaterialTheme.typography.labelLarge)
@@ -361,52 +380,99 @@ internal fun EnglishDictionaryDialog(
                 } else if (!loading && !importing && !lookupFailed && searched.isNotBlank()) {
                     Text(stringResource(R.string.study_dictionary_miss))
                 }
-                if (aiError) Text(stringResource(R.string.study_dictionary_ai_failed), color = MaterialTheme.colorScheme.error)
-                aiAnswer?.let { EnglishAnswer(it) }
-            }
-            if (!loading && !importing && searched.isNotBlank() && term.trim() == searched) {
-                FilledTonalButton(
-                    enabled = !aiBusy,
-                    onClick = requestAi,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(stringResource(when {
-                        aiBusy -> R.string.study_dictionary_ai_loading
-                        selectedQuote.isNotBlank() -> R.string.study_dictionary_ai_context
-                        else -> R.string.study_dictionary_ai
-                    }))
+                if (aiError) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.study_dictionary_ai_failed), Modifier.weight(1f),
+                        color = MaterialTheme.colorScheme.error)
+                    TextButton(enabled = !aiBusy, onClick = { requestAi(aiRequestMode) }) {
+                        Text(stringResource(R.string.study_dictionary_ai_retry))
+                    }
+                }
+                aiAnswer?.let {
+                    if (aiRequestMode == "examples") {
+                        Text(stringResource(R.string.study_dictionary_ai_generated_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.tertiary)
+                    }
+                    EnglishAnswer(it)
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(enabled = entry != null && !savingCard, onClick = {
-                    val savedEntry = entry ?: return@TextButton
-                    savingCard = true
-                    scope.launch {
-                        try {
-                            val example = if (selectedQuote.isNotBlank()) vocabularyExample(passage) else ""
-                            val added = withContext(Dispatchers.IO) {
-                                StudyVocabulary(context).use {
-                                    it.add(savedEntry, source.takeIf { selectedQuote.isNotBlank() }, selectedQuote, example)
-                                }
-                            }
-                            cardMessage = if (added) {
-                                context.getString(R.string.study_dictionary_added)
-                            } else {
-                                context.getString(R.string.study_dictionary_already_saved)
-                            }
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            cardMessage = context.getString(R.string.study_dictionary_save_failed)
-                        } finally {
-                            savingCard = false
-                        }
+            if (!loading && !importing && searched.isNotBlank() && term.trim() == searched) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
+                        enabled = !aiBusy,
+                        onClick = { requestAi("explain") },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(when {
+                            aiBusy -> R.string.study_dictionary_ai_loading
+                            selectedQuote.isNotBlank() -> R.string.study_dictionary_ai_context
+                            else -> R.string.study_dictionary_ai
+                        }))
                     }
-                }) { Text(stringResource(R.string.study_dictionary_review)) }
-                TextButton(enabled = !importing && !loading && entry != null, onClick = {
-                    entry?.let { onSave(it, selectedQuote) }
-                    onDismiss()
-                }) { Text(stringResource(R.string.study_dictionary_save)) }
+                    OutlinedButton(
+                        enabled = !aiBusy,
+                        onClick = { customQuestionOpen = !customQuestionOpen },
+                        modifier = Modifier.weight(1f),
+                    ) { Text(stringResource(R.string.study_dictionary_ask_own)) }
+                }
+                TextButton(enabled = !aiBusy, onClick = { requestAi("examples") }) {
+                    Text(stringResource(R.string.study_dictionary_ai_examples))
+                }
+                if (customQuestionOpen) OutlinedTextField(
+                    value = customQuestion,
+                    onValueChange = { customQuestion = it.take(AI_QUESTION_LIMIT) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(R.string.study_dictionary_own_question)) },
+                    placeholder = { Text(stringResource(R.string.study_dictionary_own_question_hint)) },
+                    maxLines = 3,
+                    enabled = !aiBusy,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { requestAi("custom") }),
+                    trailingIcon = {
+                        IconButton(enabled = !aiBusy && customQuestion.isNotBlank(),
+                            onClick = { requestAi("custom") }) {
+                            Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.study_dictionary_send_question))
+                        }
+                    },
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    modifier = Modifier.weight(1f),
+                    enabled = entry != null && !savingCard,
+                    onClick = {
+                        val savedEntry = entry ?: return@FilledTonalButton
+                        savingCard = true
+                        scope.launch {
+                            try {
+                                val example = if (selectedQuote.isNotBlank()) vocabularyExample(passage) else ""
+                                val added = withContext(Dispatchers.IO) {
+                                    StudyVocabulary(context).use {
+                                        it.add(savedEntry, source.takeIf { selectedQuote.isNotBlank() }, selectedQuote, example)
+                                    }
+                                }
+                                cardMessage = if (added) {
+                                    context.getString(R.string.study_dictionary_added)
+                                } else {
+                                    context.getString(R.string.study_dictionary_already_saved)
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                cardMessage = context.getString(R.string.study_dictionary_save_failed)
+                            } finally {
+                                savingCard = false
+                            }
+                        }
+                    },
+                ) { Text(stringResource(R.string.study_dictionary_review)) }
+                OutlinedButton(enabled = !importing && !loading && entry != null,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        entry?.let { onSave(it, selectedQuote) }
+                        onDismiss()
+                    },
+                ) { Text(stringResource(R.string.study_dictionary_save)) }
             }
             if (cardMessage.isNotBlank()) {
                 Text(cardMessage, Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodySmall)
@@ -513,23 +579,83 @@ private fun DictionaryDefinition(definition: String) {
 
 @Composable
 private fun DictionaryMeanings(entry: EnglishDictionaryEntry) {
-    val main = entry.translation.ifBlank { entry.definition }
-    val senses = remember(main) { main.lines().map(String::trim).filter(String::isNotEmpty) }
-    var expanded by remember(main) { mutableStateOf(false) }
-    SelectionContainer {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            (if (expanded) senses else senses.take(4)).forEach { sense ->
-                Text(sense, style = MaterialTheme.typography.bodyLarge)
+    val senses = remember(entry) { dictionarySenses(entry) }
+    var expanded by remember(entry.word) { mutableStateOf(false) }
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(stringResource(R.string.study_dictionary_meanings),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SelectionContainer {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    (if (expanded) senses else senses.take(4)).forEachIndexed { index, sense ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                            Text("${index + 1}.", style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                                    if (sense.partOfSpeech.isNotBlank()) {
+                                        Text(sense.partOfSpeech, style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    if (sense.translation.isNotBlank()) {
+                                        Text(sense.translation, style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                                    }
+                                }
+                                if (sense.definition.isNotBlank()) {
+                                    Text(sense.definition, style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (senses.size > 4) {
+                TextButton(onClick = { expanded = !expanded }) {
+                    Text(stringResource(if (expanded) R.string.study_dictionary_less else R.string.study_dictionary_more))
+                }
             }
         }
     }
-    if (senses.size > 4) {
-        TextButton(onClick = { expanded = !expanded }) {
-            Text(stringResource(if (expanded) R.string.study_dictionary_less else R.string.study_dictionary_more))
+}
+
+@Composable
+private fun DictionaryMetadata(entry: EnglishDictionaryEntry) {
+    if (entry.collinsStars == 0 && !entry.oxford3000 && entry.tags.isBlank() &&
+        entry.bncRank == 0 && entry.frequencyRank == 0) return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (entry.collinsStars > 0) DictionaryMetadataBadge(
+                stringResource(R.string.study_dictionary_collins, "★".repeat(entry.collinsStars)),
+            )
+            if (entry.oxford3000) DictionaryMetadataBadge(stringResource(R.string.study_dictionary_oxford3000))
         }
+        if (entry.tags.isNotBlank()) Text(
+            stringResource(R.string.study_dictionary_tags, entry.tags.uppercase(Locale.ROOT).replace(" ", " · ")),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val ranks = listOfNotNull(
+            entry.bncRank.takeIf { it > 0 }?.let { stringResource(R.string.study_dictionary_bnc_rank, it) },
+            entry.frequencyRank.takeIf { it > 0 }?.let { stringResource(R.string.study_dictionary_frequency_rank, it) },
+        )
+        if (ranks.isNotEmpty()) Text(
+            ranks.joinToString("  ·  "), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
-    if (entry.translation.isNotBlank() && entry.definition.isNotBlank()) {
-        DictionaryDetails(R.string.study_dictionary_english, entry.definition)
+}
+
+@Composable
+private fun DictionaryMetadataBadge(label: String) {
+    Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.secondaryContainer) {
+        Text(label, Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
     }
 }
 

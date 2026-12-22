@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import java.io.InputStream
 import java.io.PushbackReader
 import java.io.Reader
+import java.util.zip.ZipInputStream
 import java.util.Locale
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -15,11 +16,38 @@ internal data class EnglishDictionaryEntry(
     val definition: String,
     val translation: String,
     val partOfSpeech: String,
+    val collinsStars: Int = 0,
+    val oxford3000: Boolean = false,
+    val tags: String = "",
+    val bncRank: Int = 0,
+    val frequencyRank: Int = 0,
 ) {
     fun noteMarkdown(): String {
         val heading = listOf(word, phonetic, partOfSpeech).filter(String::isNotBlank).joinToString(" · ")
         return listOf("## $heading", translation, definition).filter(String::isNotBlank).joinToString("\n\n")
     }
+}
+
+internal data class DictionarySense(val partOfSpeech: String, val translation: String, val definition: String)
+
+internal fun dictionarySenses(entry: EnglishDictionaryEntry): List<DictionarySense> {
+    fun lines(value: String) = value.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+    fun splitPos(value: String): Pair<String, String> {
+        val match = Regex("^((?:\\[[^]]{1,18}]|[A-Za-z]{1,5}\\.?))\\s+(.+)$").matchEntire(value)
+            ?: return "" to value
+        return match.groupValues[1].trimEnd('.') to match.groupValues[2].trim()
+    }
+    val definitions = lines(entry.definition).map(::splitPos)
+    val translations = lines(entry.translation).map(::splitPos)
+    return (0 until maxOf(definitions.size, translations.size)).map { index ->
+        val definition = definitions.getOrNull(index) ?: ("" to "")
+        val translation = translations.getOrNull(index) ?: ("" to "")
+        DictionarySense(
+            translation.first.ifBlank { definition.first }.ifBlank { entry.partOfSpeech },
+            translation.second,
+            definition.second,
+        )
+    }.filter { it.translation.isNotBlank() || it.definition.isNotBlank() }
 }
 
 internal data class EnglishDictionaryMatch(
@@ -28,6 +56,26 @@ internal data class EnglishDictionaryMatch(
 )
 
 internal data class DictionaryPack(val id: Long, val name: String?, val count: Int, val enabled: Boolean)
+
+internal fun dictionaryCsvInput(input: InputStream, fileName: String): InputStream {
+    if (fileName.endsWith(".zip", ignoreCase = true)) {
+        val archive = ZipInputStream(input)
+        var entry = archive.nextEntry
+        while (entry != null && (entry.isDirectory || !entry.name.endsWith(".csv", ignoreCase = true))) {
+            entry = archive.nextEntry
+        }
+        if (entry == null) {
+            archive.close()
+            error("压缩包中没有 CSV 词库文件")
+        }
+        return archive
+    }
+    if (!fileName.endsWith(".csv", ignoreCase = true)) {
+        input.close()
+        error("请选择 CSV 或词库 ZIP 文件")
+    }
+    return input
+}
 
 internal class EnglishDictionary(context: Context) {
     private val appContext = context.applicationContext
@@ -70,11 +118,12 @@ internal class EnglishDictionary(context: Context) {
                 """.trimIndent()) + lemmas(bundled, "SELECT lemma FROM forms WHERE form = ? ORDER BY lemma")
             }) { candidate ->
                 database.entry("""
-                    SELECT e.word, e.phonetic, e.definition, e.translation, e.pos
+                    SELECT e.word, e.phonetic, e.definition, e.translation, e.pos,
+                        e.collins, e.oxford, e.tags, e.bnc, e.frq
                     FROM dictionary_entries e JOIN dictionary_packs p ON p.id = e.pack_id
                     WHERE e.word = ? AND p.enabled = 1 ORDER BY p.id DESC LIMIT 1
                 """.trimIndent(), candidate) ?: bundled.entry(
-                    "SELECT word, phonetic, definition, translation, pos FROM entries WHERE word = ?", candidate,
+                    "SELECT word, phonetic, definition, translation, pos, collins, oxford, tags, bnc, frq FROM entries WHERE word = ?", candidate,
                 ) ?: starter[candidate]
             }
         }
@@ -98,8 +147,10 @@ internal class EnglishDictionary(context: Context) {
                     }
                     var imported = 0
                     database.compileStatement("""
-                        INSERT OR IGNORE INTO dictionary_entries(pack_id, word, phonetic, definition, translation, pos)
-                        VALUES (?, ?, ?, ?, ?, ?)
+                        INSERT OR IGNORE INTO dictionary_entries(
+                            pack_id, word, phonetic, definition, translation, pos,
+                            collins, oxford, tags, bnc, frq
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """.trimIndent()).use { entryStatement ->
                         database.compileStatement("""
                             INSERT OR IGNORE INTO dictionary_forms(pack_id, form, lemma) VALUES (?, ?, ?)
@@ -111,6 +162,11 @@ internal class EnglishDictionary(context: Context) {
                                 entryStatement.bindLong(1, packId)
                                 listOf(entry.word, entry.phonetic, entry.definition, entry.translation, entry.partOfSpeech)
                                     .forEachIndexed { index, value -> entryStatement.bindString(index + 2, value) }
+                                entryStatement.bindLong(7, entry.collinsStars.toLong())
+                                entryStatement.bindLong(8, if (entry.oxford3000) 1 else 0)
+                                entryStatement.bindString(9, entry.tags)
+                                entryStatement.bindLong(10, entry.bncRank.toLong())
+                                entryStatement.bindLong(11, entry.frequencyRank.toLong())
                                 if (entryStatement.executeInsert() == -1L) continue
                                 for ((form, lemma) in dictionaryFormPairs(entry.word, row.getOrNull(columns.exchange).orEmpty())) {
                                     formStatement.bindLong(1, packId)
@@ -149,6 +205,7 @@ internal class EnglishDictionary(context: Context) {
                     throw failure
                 }
             }
+            java.io.File(appContext.noBackupFilesDir, "study-dictionary-ecdict-v1.db").delete()
             file
         }
         return SQLiteDatabase.openDatabase(path.path, null, SQLiteDatabase.OPEN_READONLY)
@@ -158,7 +215,7 @@ internal class EnglishDictionary(context: Context) {
         action(helper.writableDatabase)
 
     private class DictionaryDatabase(context: Context) :
-        android.database.sqlite.SQLiteOpenHelper(context, "english_dictionary.db", null, 1) {
+        android.database.sqlite.SQLiteOpenHelper(context, "english_dictionary.db", null, 2) {
 
         override fun onConfigure(db: SQLiteDatabase) {
             db.setForeignKeyConstraintsEnabled(true)
@@ -178,6 +235,8 @@ internal class EnglishDictionary(context: Context) {
                     pack_id INTEGER NOT NULL REFERENCES dictionary_packs(id) ON DELETE CASCADE,
                     word TEXT NOT NULL, phonetic TEXT NOT NULL, definition TEXT NOT NULL,
                     translation TEXT NOT NULL, pos TEXT NOT NULL,
+                    collins INTEGER NOT NULL DEFAULT 0, oxford INTEGER NOT NULL DEFAULT 0,
+                    tags TEXT NOT NULL DEFAULT '', bnc INTEGER NOT NULL DEFAULT 0, frq INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY(pack_id, word)
                 )
             """.trimIndent())
@@ -194,19 +253,27 @@ internal class EnglishDictionary(context: Context) {
             if (legacy) {
                 db.execSQL("INSERT INTO dictionary_packs(id, count) SELECT 1, COUNT(*) FROM entries HAVING COUNT(*) > 0")
                 db.execSQL("""
-                    INSERT INTO dictionary_entries SELECT 1, word, phonetic, definition, translation, pos FROM entries
+                    INSERT INTO dictionary_entries(pack_id, word, phonetic, definition, translation, pos)
+                    SELECT 1, word, phonetic, definition, translation, pos FROM entries
                 """.trimIndent())
                 db.execSQL("DROP TABLE entries")
             }
         }
 
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) =
-            error("Unsupported dictionary database upgrade: $oldVersion to $newVersion")
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            if (oldVersion < 2) {
+                db.execSQL("ALTER TABLE dictionary_entries ADD COLUMN collins INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE dictionary_entries ADD COLUMN oxford INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE dictionary_entries ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE dictionary_entries ADD COLUMN bnc INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE dictionary_entries ADD COLUMN frq INTEGER NOT NULL DEFAULT 0")
+            }
+        }
     }
 
     companion object {
         const val BUNDLED_COUNT = 25_000
-        private const val BUNDLED_ASSET = "study-dictionary-ecdict-v1.db"
+        private const val BUNDLED_ASSET = "study-dictionary-ecdict-v2.db"
         private val bundledInstallLock = Any()
         private var databaseHelper: DictionaryDatabase? = null
     }
@@ -216,6 +283,7 @@ private fun SQLiteDatabase.entry(sql: String, candidate: String): EnglishDiction
     rawQuery(sql, arrayOf(candidate)).use { cursor ->
         if (!cursor.moveToFirst()) null else EnglishDictionaryEntry(
             cursor.getString(0), cursor.getString(1), cursor.getString(2), cursor.getString(3), cursor.getString(4),
+            cursor.getInt(5), cursor.getInt(6) != 0, cursor.getString(7), cursor.getInt(8), cursor.getInt(9),
         )
     }
 
@@ -257,6 +325,11 @@ internal data class DictionaryCsvColumns(
     val translation: Int,
     val partOfSpeech: Int,
     val exchange: Int,
+    val collins: Int,
+    val oxford: Int,
+    val tags: Int,
+    val bnc: Int,
+    val frequency: Int,
 ) {
     fun decode(row: List<String>): EnglishDictionaryEntry? {
         fun value(index: Int, limit: Int): String =
@@ -266,12 +339,18 @@ internal data class DictionaryCsvColumns(
         val definitionValue = value(definition, 16_000).replace("\\n", "\n")
         val translationValue = value(translation, 16_000).replace("\\n", "\n")
         if (wordValue.isBlank() || (definitionValue.isBlank() && translationValue.isBlank())) return null
+        fun rank(index: Int): Int = value(index, 16).toIntOrNull()?.coerceAtLeast(0) ?: 0
         return EnglishDictionaryEntry(
             word = wordValue,
             phonetic = value(phonetic, 256),
             definition = definitionValue,
             translation = translationValue,
             partOfSpeech = value(partOfSpeech, 256),
+            collinsStars = rank(collins).coerceAtMost(5),
+            oxford3000 = value(oxford, 16).let { it == "1" || it.equals("true", ignoreCase = true) },
+            tags = value(tags, 512),
+            bncRank = rank(bnc),
+            frequencyRank = rank(frequency),
         )
     }
 
@@ -291,6 +370,11 @@ internal data class DictionaryCsvColumns(
                 translation = indexes["translation"] ?: -1,
                 partOfSpeech = indexes["pos"] ?: -1,
                 exchange = indexes["exchange"] ?: -1,
+                collins = indexes["collins"] ?: -1,
+                oxford = indexes["oxford"] ?: -1,
+                tags = indexes["tag"] ?: -1,
+                bnc = indexes["bnc"] ?: -1,
+                frequency = indexes["frq"] ?: -1,
             )
         }
     }
