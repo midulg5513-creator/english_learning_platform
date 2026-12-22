@@ -47,6 +47,22 @@ class EnglishStudyTest {
         assertTrue(first != StudyMemoryKeys.sessionId("book-a", "question-1", "WORD_LOOKUP"))
     }
 
+    @Test fun localProviderEndpointsAllowHttpWithoutRequiringAKey() {
+        assertTrue(isLocalAiHost("127.0.0.1"))
+        assertTrue(isLocalAiHost("10.0.2.2"))
+        assertTrue(isLocalAiHost("192.168.1.20"))
+        assertTrue(!isLocalAiHost("api.example.com"))
+        assertEquals("http://127.0.0.1:11434/v1/chat/completions",
+            englishEndpoint("http://127.0.0.1:11434/v1").toString())
+        assertEquals("https://api.example.com/v1/chat/completions",
+            englishEndpoint("https://api.example.com/v1").toString())
+    }
+
+    @Test fun remoteHttpProviderIsRejected() {
+        runCatching { englishEndpoint("http://api.example.com/v1") }
+            .onSuccess { error("remote HTTP endpoint should be rejected") }
+    }
+
     @Test fun movedCitationRequiresAnExactAndUnambiguousMatch() {
         assertEquals(8, relocateStudyQuote("Preface\nA garden.", "A garden.", 0))
         assertEquals(11, relocateStudyQuote("A garden.  A garden.", "A garden.", 11))

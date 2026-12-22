@@ -14,7 +14,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import javax.net.ssl.HttpsURLConnection
+import java.net.HttpURLConnection
 
 internal const val STUDY_STORED_TURNS = 50
 private const val AI_HISTORY_LIMIT = 12
@@ -83,13 +83,27 @@ class EnglishAiPreferences(context: Context, vision: Boolean = false) {
     }
 }
 
-private fun englishEndpoint(base: String): URI {
+internal fun englishEndpoint(base: String): URI {
     val uri = URI(base.trim().trimEnd('/'))
-    require(uri.scheme.equals("https", ignoreCase = true) && uri.host != null && uri.userInfo == null &&
+    val https = uri.scheme.equals("https", ignoreCase = true)
+    val localHttp = uri.scheme.equals("http", ignoreCase = true) && isLocalAiHost(uri.host.orEmpty())
+    require((https || localHttp) && uri.host != null && uri.userInfo == null &&
         uri.query == null && uri.fragment == null) {
-        "请输入 HTTPS API 地址，例如 https://api.example.com/v1"
+        "请输入 HTTPS API 地址，或本机/局域网的 HTTP 地址，例如 http://127.0.0.1:11434/v1"
     }
     return if (uri.path.endsWith("/chat/completions")) uri else URI("$uri/chat/completions")
+}
+
+internal fun isLocalAiHost(host: String): Boolean {
+    val normalized = host.trim().lowercase().removePrefix("[").removeSuffix("]")
+    if (normalized in setOf("localhost", "127.0.0.1", "::1", "10.0.2.2", "host.docker.internal")) return true
+    if (normalized.endsWith(".local")) return true
+    val octets = normalized.split('.')
+        .takeIf { it.size == 4 }?.mapNotNull { it.toIntOrNull() } ?: return false
+    if (octets.size != 4 || octets.any { it !in 0..255 }) return false
+    return octets[0] == 10 ||
+        (octets[0] == 172 && octets[1] in 16..31) ||
+        (octets[0] == 192 && octets[1] == 168)
 }
 
 class EnglishStudyAi {
@@ -162,16 +176,16 @@ class EnglishStudyAi {
 
     private suspend fun request(settings: EnglishAiSettings, system: String, user: String, image: String? = null): String =
         withContext(Dispatchers.IO) {
-            require(settings.key.isNotBlank() && settings.model.isNotBlank()) {
-                "请先填写 AI 服务地址、模型和密钥"
+            require(settings.model.isNotBlank()) {
+                "请先填写 AI 模型名称"
             }
-            val connection = (englishEndpoint(settings.url).toURL().openConnection() as HttpsURLConnection).apply {
+            val connection = (englishEndpoint(settings.url).toURL().openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 instanceFollowRedirects = false
                 connectTimeout = 12_000
                 readTimeout = 30_000
                 doOutput = true
-                setRequestProperty("Authorization", "Bearer ${settings.key}")
+                if (settings.key.isNotBlank()) setRequestProperty("Authorization", "Bearer ${settings.key}")
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
             }
             val expired = java.util.concurrent.atomic.AtomicBoolean(false)

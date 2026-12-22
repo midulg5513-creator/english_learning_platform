@@ -550,12 +550,13 @@ private fun EnglishAiSettingsDialog(
         title = { Text(if (vision) "视觉模型设置" else "AI 设置") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("使用 OpenAI 兼容的 HTTPS Chat Completions 接口。", style = MaterialTheme.typography.bodySmall)
+                Text("使用 OpenAI 兼容的 Chat Completions 接口。远程服务请用 HTTPS，本机或局域网服务可用 HTTP。API 密钥可留空。",
+                    style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(url, { url = it }, label = { Text("API 地址") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(model, { model = it }, label = { Text("模型名称") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(key, { key = it }, label = { Text("API 密钥") }, singleLine = true,
+                OutlinedTextField(key, { key = it }, label = { Text("API 密钥（可选）") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                 if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall)

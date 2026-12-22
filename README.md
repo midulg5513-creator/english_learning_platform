@@ -3,17 +3,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/shardulvs/xnotes-android/releases/latest"><img src="https://img.shields.io/github/v/release/shardulvs/xnotes-android?style=flat-square&label=release&color=blue" alt="Release" /></a>
-  <a href="https://f-droid.org/en/packages/com.xnotes"><img src="https://img.shields.io/f-droid/v/com.xnotes?style=flat-square" alt="F-Droid" /></a>
+  <a href="https://github.com/midulg5513-creator/english_learning_platform/releases/latest"><img src="https://img.shields.io/github/v/release/midulg5513-creator/english_learning_platform?style=flat-square&label=release&color=blue" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-orange?style=flat-square" alt="License" /></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B-3ddc84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+" />
-  <a href="https://github.com/sponsors/shardulvs"><img src="https://img.shields.io/badge/sponsor-%E2%9D%A4-ec6cb9?style=flat-square&logo=githubsponsors&logoColor=white" alt="Sponsor" /></a>
-</p>
-
-<p align="center">
-  <a href="https://f-droid.org/en/packages/com.xnotes"><img src="https://fdroid.gitlab.io/artwork/badge/get-it-on.png" height="70" alt="Get it on F-Droid" /></a>
-  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/shardulvs/xnotes-android"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/fcd1807c8f8d2b8a5e27d4214ac4d472ed045598/assets/graphics/badge_obtainium.png" height="70" alt="Get it on Obtainium" /></a>
-  <a href="https://play.google.com/store/apps/details?id=com.xnotes"><img src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" height="70" alt="Get it on Google Play" /></a>
+  <a href="https://github.com/midulg5513-creator/english_learning_platform"><img src="https://img.shields.io/badge/open%20source-MIT-ec6cb9?style=flat-square" alt="Open source" /></a>
 </p>
 
 <p align="center">
@@ -61,12 +54,29 @@
 - **Always editable**: nothing gets flattened, so every stroke can be moved, restyled or erased later.
 - **Local documents**: reading, annotation and file management work offline.
 
-The English study assistant sends requests to the HTTPS provider you configure. Requests include
+The English study assistant sends requests directly to the provider you configure. The project does
+not require or operate a central application server. Requests include
 your question, selected text, limited nearby text, a compact excerpt of earlier context and up
 to twelve recent turns from the same conversation. A confirmed crop can be recognized on-device
 or sent to a separately configured vision provider. Conversations retain up to fifty turns and are
 stored on the device and can be cleared from the assistant. The provider key is encrypted using
 Android Keystore. Text-to-speech availability depends on the installed Android speech engine.
+
+### Local AI deployment
+
+The app supports a bring-your-own-provider setup. You can run a model on your own computer or
+network and enter its OpenAI-compatible Chat Completions address in **AI settings**. Ollama,
+LM Studio and `llama.cpp` server can be used when they expose that compatible endpoint. A local
+provider may leave the API key empty. Remote providers should use HTTPS and their own account or
+API key.
+
+Typical addresses are `http://127.0.0.1:11434/v1` for Ollama on the same Android device,
+`http://10.0.2.2:11434/v1` for Ollama running on the host computer from the Android emulator,
+and `http://192.168.x.x:11434/v1` for a computer on the same Wi-Fi network. The Android app sends
+the selected text, document excerpts and questions directly to that address. Documents, notes,
+conversation history and learning records remain on the device unless you configure a remote
+provider yourself. There is no project-owned inference service, account system, telemetry backend
+or required subscription.
 
 Select a word or short phrase in a PDF, EPUB or TXT and tap **Look up** to open the
 offline dictionary. The English study assistant also has an **Offline dictionary**
@@ -114,18 +124,17 @@ When set, they accompany English text requests for explanation and follow-up.
 
 | Channel | |
 |---|---|
-| [GitHub Releases](https://github.com/shardulvs/xnotes-android/releases/latest) | Signed APK |
-| [F-Droid](https://f-droid.org/en/packages/com.xnotes) | Built reproducibly from source |
-| [Google Play](https://play.google.com/store/apps/details?id=com.xnotes) | Automatic updates |
+| [GitHub Releases](https://github.com/midulg5513-creator/english_learning_platform/releases/latest) | Signed APK |
 
-GitHub and F-Droid ship the same signed APK, so you can switch between them without reinstalling.
+The project does not require an app store or a hosted backend. You can build the APK locally or use
+a release artifact published by the repository owner.
 
 ## Build from source
 
 Needs JDK 17, NDK 27.0.12077973 and CMake 3.22.1.
 
 ```bash
-git clone https://github.com/shardulvs/xnotes-android.git
-cd xnotes-android
+git clone https://github.com/midulg5513-creator/english_learning_platform.git
+cd english_learning_platform
 JAVA_HOME=/path/to/jdk-17 ./gradlew assembleDebug
 ```
