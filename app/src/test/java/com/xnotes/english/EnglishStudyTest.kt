@@ -39,6 +39,14 @@ class EnglishStudyTest {
         assertEquals(false, StudyCitationValidator.isValid(3, excerpts))
     }
 
+    @Test fun memorySessionIdSeparatesMaterialQuestionAndTask() {
+        val first = StudyMemoryKeys.sessionId("book-a", "question-1", "DOCUMENT_QUESTION")
+        assertEquals(first, StudyMemoryKeys.sessionId("book-a", "question-1", "DOCUMENT_QUESTION"))
+        assertTrue(first != StudyMemoryKeys.sessionId("book-b", "question-1", "DOCUMENT_QUESTION"))
+        assertTrue(first != StudyMemoryKeys.sessionId("book-a", "question-2", "DOCUMENT_QUESTION"))
+        assertTrue(first != StudyMemoryKeys.sessionId("book-a", "question-1", "WORD_LOOKUP"))
+    }
+
     @Test fun movedCitationRequiresAnExactAndUnambiguousMatch() {
         assertEquals(8, relocateStudyQuote("Preface\nA garden.", "A garden.", 0))
         assertEquals(11, relocateStudyQuote("A garden.  A garden.", "A garden.", 11))

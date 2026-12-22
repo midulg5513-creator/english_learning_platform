@@ -85,6 +85,7 @@ fun EnglishStudySheet(
     val scope = rememberCoroutineScope()
     var settings by remember { mutableStateOf(preferences.read()) }
     val library = remember(context) { EnglishLibrary(context) }
+    val memory = remember(context) { StudyMemoryStore(context) }
     var topic by remember(session) { mutableStateOf(library.activeTopic(session)) }
     var turns by remember(session) { mutableStateOf(library.turns(topic)) }
     val conversationScroll = rememberLazyListState()
@@ -160,6 +161,7 @@ fun EnglishStudySheet(
                 val route = StudyAgentRouter.route(task, dictionaryMatch != null)
                 routeStatus = route.label
                 if (route.useModel) StudyAgentDebug.modelCall(task)
+                val memorySession = memory.upsertSession(sourceAnswerScope, topic, task.name, goal)
                 if (dictionaryMatch != null && !generalNotes && !hasImage) {
                     val entry = dictionaryMatch.entry
                     val answer = EnglishAiAnswer(listOf(EnglishAiSection("离线词典", listOf(
@@ -168,6 +170,7 @@ fun EnglishStudySheet(
                     ).filter(String::isNotBlank))))
                     turns = (previous + EnglishAiTurn(prompt, answer)).takeLast(STUDY_STORED_TURNS)
                     library.saveTurns(topic, turns)
+                    memory.addRecord(memorySession, sourceAnswerScope, "answer", answer.plainText)
                     if (kind == "自由提问" && question.trim() == prompt.text) question = ""
                     return@launch
                 }
@@ -183,6 +186,7 @@ fun EnglishStudySheet(
                 )
                 turns = (previous + EnglishAiTurn(prompt, answer)).takeLast(STUDY_STORED_TURNS)
                 library.saveTurns(topic, turns)
+                memory.addRecord(memorySession, sourceAnswerScope, "answer", answer.plainText)
                 if (kind == "自由提问" && question.trim() == prompt.text) question = ""
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
