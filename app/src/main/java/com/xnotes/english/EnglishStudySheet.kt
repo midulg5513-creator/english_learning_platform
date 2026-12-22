@@ -115,6 +115,7 @@ fun EnglishStudySheet(
     var routeStatus by remember(session) { mutableStateOf("") }
     var conversationMenuOpen by remember { mutableStateOf(false) }
     var pendingSave by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var deleteMemoryConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(imageFile) {
         val file = imageFile ?: return@LaunchedEffect
@@ -240,6 +241,11 @@ fun EnglishStudySheet(
                                 goal = ""
                                 library.saveGoal(topic, goal)
                             },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("删除当前学习记忆") },
+                            enabled = !busy,
+                            onClick = { conversationMenuOpen = false; deleteMemoryConfirm = true },
                         )
                     }
                 }
@@ -449,6 +455,22 @@ fun EnglishStudySheet(
             dismissButton = { TextButton(onClick = { pendingSave = null }) { Text("取消") } },
         )
     }
+    if (deleteMemoryConfirm) AlertDialog(
+        onDismissRequest = { deleteMemoryConfirm = false },
+        title = { Text("删除当前学习记忆") },
+        text = { Text("将删除当前资料的结构化学习记录和本地助手会话。") },
+        confirmButton = {
+            TextButton(onClick = {
+                deleteMemoryConfirm = false
+                memory.deleteMaterial(sourceAnswerScope)
+                library.saveSourceAnswer(sourceAnswerScope, null)
+                turns = emptyList()
+                library.saveTurns(topic, turns)
+                message = "当前学习记忆已删除"
+            }) { Text("删除") }
+        },
+        dismissButton = { TextButton(onClick = { deleteMemoryConfirm = false }) { Text("取消") } },
+    )
 }
 
 private const val EnglishPassageLimit = 16_000

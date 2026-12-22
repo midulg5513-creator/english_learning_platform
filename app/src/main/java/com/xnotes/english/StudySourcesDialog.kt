@@ -38,6 +38,7 @@ internal fun StudySourcesDialog(
     val keyboard = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
     val library = remember(context) { EnglishLibrary(context) }
+    val memory = remember(context) { StudyMemoryStore(context) }
     val saved = remember(answerScope) { library.sourceAnswer(answerScope) }
     var question by remember(answerScope) { mutableStateOf(saved?.question.orEmpty()) }
     var keywords by remember(answerScope) { mutableStateOf(saved?.keywords.orEmpty()) }
@@ -125,6 +126,8 @@ internal fun StudySourcesDialog(
                     answer = assistant.answerWithSources(settings, searched, excerpts).plainText
                     val result = SourceAnswer(searched, keywords.trim(), excerpts, answer)
                     library.saveSourceAnswer(answerScope, result)
+                    val memorySession = memory.upsertSession(answerScope, answerScope, StudyTask.DOCUMENT_QUESTION.name)
+                    memory.saveSourceAnswer(memorySession, answerScope, excerpts, answer)
                     lastAnswer = result
                 }
             }) { Text("将片段发给 AI") }

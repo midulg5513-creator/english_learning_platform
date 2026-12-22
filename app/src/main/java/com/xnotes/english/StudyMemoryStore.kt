@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONArray
+import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -100,6 +102,17 @@ internal class StudyMemoryStore(context: Context) : SQLiteOpenHelper(
             put("type", type); put("payload", payload.take(32_000)); put("created_at", System.currentTimeMillis())
         })
         return id
+    }
+
+    fun saveSourceAnswer(sessionId: String, materialId: String, excerpts: List<StudyExcerpt>, answer: String) {
+        val sources = JSONArray(excerpts.mapIndexed { index, excerpt ->
+            JSONObject().put("id", index + 1).put("label", excerpt.label).put("text", excerpt.text)
+                .put("page", excerpt.range.startPage).put("start", excerpt.range.start)
+                .put("endPage", excerpt.range.endPage).put("end", excerpt.range.end)
+                .put("documentUri", excerpt.documentUri)
+        })
+        addRecord(sessionId, materialId, "source_answer",
+            JSONObject().put("answer", answer).put("sources", sources).toString())
     }
 
     fun records(sessionId: String): List<StudyLearningRecord> = readableDatabase.query(
