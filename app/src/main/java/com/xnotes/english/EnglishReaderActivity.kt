@@ -494,6 +494,8 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
                         }, passage, library.session(source(selection)), inline = true,
                             searchDocument = ::searchDocument,
                             sourceAnswerScope = "document:$material",
+                            contextLabel = document?.title ?: name,
+                            contextLocation = if (sourceOffset >= 0) "正文位置 ${sourceOffset}" else "",
                             vocabularySource = source(selection).takeIf { sourceOffset >= 0 && selection.isNotBlank() },
                             onOpenExcerpt = ::openExcerpt)
                   }
@@ -542,6 +544,8 @@ private fun EnglishReaderScreen(uri: Uri, name: String, initialOffset: Int, init
         passageText = selection,
         searchDocument = ::searchDocument,
         sourceAnswerScope = "document:$material",
+        contextLabel = document?.title ?: name,
+        contextLocation = if (sourceOffset >= 0) "正文位置 ${sourceOffset}" else "",
         vocabularySource = source(selection).takeIf { sourceOffset >= 0 && selection.isNotBlank() },
         onOpenExcerpt = ::openExcerpt,
         passage = passage,

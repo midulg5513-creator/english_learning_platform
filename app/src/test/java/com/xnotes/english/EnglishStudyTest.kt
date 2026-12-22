@@ -30,6 +30,15 @@ class EnglishStudyTest {
         assertEquals("offline answer", StudyResponseParser.parse("offline answer").fallback)
     }
 
+    @Test fun citationValidatorRejectsMissingAndOutOfRangeSources() {
+        val excerpts = listOf(
+            StudyExcerpt("p1", "one", StudyRange(1, 0, 1, 3)),
+            StudyExcerpt("p2", "two", StudyRange(2, 0, 2, 3)),
+        )
+        assertEquals(setOf(1, 2), StudyCitationValidator.validIds("[1] [2] [3]", excerpts))
+        assertEquals(false, StudyCitationValidator.isValid(3, excerpts))
+    }
+
     @Test fun movedCitationRequiresAnExactAndUnambiguousMatch() {
         assertEquals(8, relocateStudyQuote("Preface\nA garden.", "A garden.", 0))
         assertEquals(11, relocateStudyQuote("A garden.  A garden.", "A garden.", 11))

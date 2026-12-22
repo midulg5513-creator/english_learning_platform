@@ -76,6 +76,8 @@ fun EnglishStudySheet(
     vocabularySource: StudySource? = null,
     librarySearch: Boolean = false,
     sourceAnswerScope: String = session,
+    contextLabel: String = "",
+    contextLocation: String = "",
 ) {
     val context = LocalContext.current
     val preferences = remember(context) { EnglishAiPreferences(context) }
@@ -111,6 +113,7 @@ fun EnglishStudySheet(
     var retry by remember(session) { mutableStateOf<Pair<String, String>?>(null) }
     var routeStatus by remember(session) { mutableStateOf("") }
     var conversationMenuOpen by remember { mutableStateOf(false) }
+    var pendingSave by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     LaunchedEffect(imageFile) {
         val file = imageFile ?: return@LaunchedEffect
@@ -156,7 +159,7 @@ fun EnglishStudySheet(
                 } else null
                 val route = StudyAgentRouter.route(task, dictionaryMatch != null)
                 routeStatus = route.label
-                android.util.Log.d("StudyAgentRouter", "task=${route.task} local=${dictionaryMatch != null} model=${route.useModel}")
+                if (route.useModel) StudyAgentDebug.modelCall(task)
                 if (dictionaryMatch != null && !generalNotes && !hasImage) {
                     val entry = dictionaryMatch.entry
                     val answer = EnglishAiAnswer(listOf(EnglishAiSection("离线词典", listOf(
@@ -184,6 +187,7 @@ fun EnglishStudySheet(
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                StudyAgentDebug.failure(task, error.message.orEmpty())
                 message = error.message ?: "AI 请求失败"
                 retry = kind to text
             } finally {
@@ -234,6 +238,16 @@ fun EnglishStudySheet(
                             },
                         )
                     }
+                }
+            }
+            Surface(color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("当前学习上下文", style = MaterialTheme.typography.labelMedium)
+                    Text(contextLabel.ifBlank { if (passageText.isBlank()) "未选择资料" else "当前选文" },
+                        style = MaterialTheme.typography.bodySmall)
+                    if (contextLocation.isNotBlank()) Text(contextLocation, style = MaterialTheme.typography.bodySmall)
+                    Text("会话：${topic.take(12)}", style = MaterialTheme.typography.bodySmall)
                 }
             }
             if (imageFile != null) {
@@ -323,7 +337,7 @@ fun EnglishStudySheet(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(turn.question.label, style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold)
-                        TextButton(onClick = { onSaveAnswer(ocrText.ifBlank { passageText }, "## ${turn.question.label}\n\n${turn.answer.plainText}") }) {
+                        TextButton(onClick = { pendingSave = ocrText.ifBlank { passageText } to "## ${turn.question.label}\n\n${turn.answer.plainText}" }) {
                             Text("保存到笔记")
                         }
                         EnglishAnswer(turn.answer)
@@ -386,7 +400,7 @@ fun EnglishStudySheet(
         source = vocabularySource,
         onDismiss = { dictionaryOpen = false },
         onSave = { entry, quote ->
-            onSaveAnswer(quote, entry.noteMarkdown())
+            pendingSave = quote to entry.noteMarkdown()
         },
     )
     if (reviewOpen) VocabularyReviewDialog { reviewOpen = false }
@@ -422,6 +436,15 @@ fun EnglishStudySheet(
         onSaved = { visionSettings = it; visionSettingsOpen = false },
         vision = true,
     )
+    pendingSave?.let { (quote, answer) ->
+        AlertDialog(
+            onDismissRequest = { pendingSave = null },
+            title = { Text("确认保存笔记") },
+            text = { Text("将当前回答和原文保存到学习笔记。") },
+            confirmButton = { TextButton(onClick = { pendingSave = null; onSaveAnswer(quote, answer) }) { Text("保存") } },
+            dismissButton = { TextButton(onClick = { pendingSave = null }) { Text("取消") } },
+        )
+    }
 }
 
 private const val EnglishPassageLimit = 16_000

@@ -142,7 +142,12 @@ private fun SourceAnswerText(answer: String, excerpts: List<StudyExcerpt>, onOpe
     Text(buildAnnotatedString {
         var start = 0
         for (match in sourceCitation.findAll(answer)) {
-            val excerpt = excerpts.getOrNull(match.groupValues[1].toInt() - 1) ?: continue
+            val id = match.groupValues[1].toIntOrNull() ?: continue
+            val excerpt = excerpts.getOrNull(id - 1)
+            if (excerpt == null) {
+                append(match.value)
+                continue
+            }
             append(answer.substring(start, match.range.first))
             withLink(LinkAnnotation.Clickable(match.value, linkStyle) { onOpen(excerpt) }) { append(match.value) }
             start = match.range.last + 1

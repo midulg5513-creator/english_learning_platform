@@ -30,5 +30,5 @@ internal object StudyAgentRouter {
         task == StudyTask.IMAGE_QUESTION -> StudyRoute(task, "截图题目", true)
         task == StudyTask.WORD_LOOKUP -> StudyRoute(task, "词典未命中，将请求 AI", true)
         else -> StudyRoute(task, "AI 学习助手", true)
-    }
+    }.also { StudyAgentDebug.routed(it.task, localDictionaryHit, it.useModel) }
 }

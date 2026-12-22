@@ -107,6 +107,7 @@ internal fun EnglishDictionaryDialog(
     var loading by remember { mutableStateOf(true) }
     var importVersion by remember { mutableStateOf(0) }
     var savingCard by remember { mutableStateOf(false) }
+    var confirmCard by remember { mutableStateOf(false) }
     var cardMessage by remember(entry) { mutableStateOf("") }
     val assistant = remember { EnglishStudyAi() }
     var aiBusy by remember { mutableStateOf(false) }
@@ -116,6 +117,26 @@ internal fun EnglishDictionaryDialog(
     var customQuestion by remember(searched) { mutableStateOf("") }
     var customQuestionOpen by remember(searched) { mutableStateOf(false) }
     val selectedQuote = quote.takeIf { useSource }.orEmpty()
+    fun saveCard() {
+        val savedEntry = entry ?: return
+        savingCard = true
+        scope.launch {
+            try {
+                val example = if (selectedQuote.isNotBlank()) vocabularyExample(passage) else ""
+                val added = withContext(Dispatchers.IO) {
+                    StudyVocabulary(context).use {
+                        it.add(savedEntry, source.takeIf { selectedQuote.isNotBlank() }, selectedQuote, example)
+                    }
+                }
+                cardMessage = if (added) context.getString(R.string.study_dictionary_added)
+                else context.getString(R.string.study_dictionary_already_saved)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                cardMessage = context.getString(R.string.study_dictionary_save_failed)
+            } finally { savingCard = false }
+        }
+    }
     fun requestAi(mode: String) {
         if (!aiBusy) {
             val lookup = searched
@@ -441,29 +462,7 @@ internal fun EnglishDictionaryDialog(
                     modifier = Modifier.weight(1f),
                     enabled = entry != null && !savingCard,
                     onClick = {
-                        val savedEntry = entry ?: return@FilledTonalButton
-                        savingCard = true
-                        scope.launch {
-                            try {
-                                val example = if (selectedQuote.isNotBlank()) vocabularyExample(passage) else ""
-                                val added = withContext(Dispatchers.IO) {
-                                    StudyVocabulary(context).use {
-                                        it.add(savedEntry, source.takeIf { selectedQuote.isNotBlank() }, selectedQuote, example)
-                                    }
-                                }
-                                cardMessage = if (added) {
-                                    context.getString(R.string.study_dictionary_added)
-                                } else {
-                                    context.getString(R.string.study_dictionary_already_saved)
-                                }
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                cardMessage = context.getString(R.string.study_dictionary_save_failed)
-                            } finally {
-                                savingCard = false
-                            }
-                        }
+                        confirmCard = true
                     },
                 ) { Text(stringResource(R.string.study_dictionary_review)) }
                 OutlinedButton(enabled = !importing && !loading && entry != null,
@@ -479,6 +478,13 @@ internal fun EnglishDictionaryDialog(
             }
         }
     }
+    if (confirmCard) AlertDialog(
+        onDismissRequest = { confirmCard = false },
+        title = { Text("确认创建复习卡") },
+        text = { Text("将当前词汇加入复习队列，并保留原文引用。") },
+        confirmButton = { TextButton(onClick = { confirmCard = false; saveCard() }) { Text("创建") } },
+        dismissButton = { TextButton(onClick = { confirmCard = false }) { Text("取消") } },
+    )
     if (inlineWide) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainerLow) { content() }
     } else Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
