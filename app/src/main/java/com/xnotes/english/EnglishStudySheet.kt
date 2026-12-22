@@ -116,6 +116,7 @@ fun EnglishStudySheet(
     var conversationMenuOpen by remember { mutableStateOf(false) }
     var pendingSave by remember { mutableStateOf<Pair<String, String>?>(null) }
     var deleteMemoryConfirm by remember { mutableStateOf(false) }
+    var memoryOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(imageFile) {
         val file = imageFile ?: return@LaunchedEffect
@@ -246,6 +247,11 @@ fun EnglishStudySheet(
                             text = { Text("删除当前学习记忆") },
                             enabled = !busy,
                             onClick = { conversationMenuOpen = false; deleteMemoryConfirm = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("查看当前学习记忆") },
+                            enabled = !busy,
+                            onClick = { conversationMenuOpen = false; memoryOpen = true },
                         )
                     }
                 }
@@ -471,6 +477,22 @@ fun EnglishStudySheet(
         },
         dismissButton = { TextButton(onClick = { deleteMemoryConfirm = false }) { Text("取消") } },
     )
+    if (memoryOpen) {
+        val records = remember(memoryOpen, sourceAnswerScope) { memory.recordsForMaterial(sourceAnswerScope) }
+        AlertDialog(
+            onDismissRequest = { memoryOpen = false },
+            title = { Text("当前学习记忆") },
+            text = {
+                if (records.isEmpty()) Text("当前没有保存的学习记录。") else Column {
+                    records.take(12).forEach { record ->
+                        Text("${record.type} · ${record.payload.take(100)}", style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(bottom = 6.dp))
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { memoryOpen = false }) { Text("关闭") } },
+        )
+    }
 }
 
 private const val EnglishPassageLimit = 16_000

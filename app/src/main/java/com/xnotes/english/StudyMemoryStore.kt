@@ -130,6 +130,44 @@ internal class StudyMemoryStore(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    fun recordsForMaterial(materialId: String): List<StudyLearningRecord> = readableDatabase.query(
+        "learning_records", null, "material_id = ?", arrayOf(materialId), null, null, "created_at DESC",
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(StudyLearningRecord(
+                cursor.getString(cursor.getColumnIndexOrThrow("id")),
+                cursor.getString(cursor.getColumnIndexOrThrow("session_id")),
+                cursor.getString(cursor.getColumnIndexOrThrow("material_id")),
+                cursor.getString(cursor.getColumnIndexOrThrow("type")),
+                cursor.getString(cursor.getColumnIndexOrThrow("payload")),
+                cursor.getLong(cursor.getColumnIndexOrThrow("created_at")),
+            ))
+        }
+    }
+
+    fun remapDocumentUris(follow: (String) -> String?) {
+        val rows = readableDatabase.query("learning_records", arrayOf("id", "payload"),
+            "type = ?", arrayOf("source_answer"), null, null, null)
+            .use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0) to cursor.getString(1)) } }
+        val edit = writableDatabase.compileStatement("UPDATE learning_records SET payload = ? WHERE id = ?")
+        writableDatabase.beginTransaction()
+        try {
+            rows.forEach { (id, payload) ->
+                runCatching {
+                    val data = JSONObject(payload)
+                    val sources = data.optJSONArray("sources") ?: return@runCatching
+                    for (index in 0 until sources.length()) {
+                        val source = sources.optJSONObject(index) ?: continue
+                        val uri = source.optString("documentUri")
+                        if (uri.isNotBlank()) follow(uri)?.let { source.put("documentUri", it) }
+                    }
+                    edit.bindString(1, data.toString()); edit.bindString(2, id); edit.executeUpdateDelete()
+                }
+            }
+            writableDatabase.setTransactionSuccessful()
+        } finally { writableDatabase.endTransaction(); edit.close() }
+    }
+
     fun saveProfile(key: String, value: String) {
         writableDatabase.insertWithOnConflict("user_profile", null,
             ContentValues().apply { put("key", key.take(80)); put("value", value.take(4000)) },

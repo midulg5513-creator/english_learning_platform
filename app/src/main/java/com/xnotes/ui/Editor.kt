@@ -5774,6 +5774,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
             return android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, key.substringAfter('|')).toString()
         }
         com.xnotes.english.EnglishLibrary(appContext).moved(::follow)
+        com.xnotes.english.StudyMemoryStore(appContext).use { it.remapDocumentUris(::follow) }
         autosaveScope.launch {
             setRecents(recentDocs.map { r -> follow(r.uri)?.let { r.copy(uri = it) } ?: r })
             val movedViews = folderViews.mapKeys { (k, _) -> com.xnotes.core.util.DocKeys.moved(k, from, to) ?: k }
